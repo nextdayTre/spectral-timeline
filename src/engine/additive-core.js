@@ -16,6 +16,8 @@
 //
 // v2 adds per-slot gain (the level-model trim stage) and a shared soft-knee output limiter.
 
+import { applyPartialRack, isPartialRackIdentity } from "./partial-rack.js";
+
 const TABLE_BITS = 12;
 const TABLE_SIZE = 1 << TABLE_BITS;
 const SIN = new Float32Array(TABLE_SIZE);
@@ -23,8 +25,163 @@ for (let i = 0; i < TABLE_SIZE; i++) SIN[i] = Math.sin((2 * Math.PI * i) / TABLE
 
 const U32 = 4294967296;
 const QUARTER_TURN = 0x40000000; // pi/2 in uint32 phase space (cos(theta) = sin(theta + pi/2))
+const FIELD_BLOCK = 128;
 
 export const CORE_VERSION = 2;
+export const WT_DRIVE_MODES = Object.freeze(["sync", "free", "pingpong", "lfo"]);
+
+function clamp01(v) {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+/**
+ * Audio-rate dimensionless coordinate driver u(t) in [0, 1].
+ *
+ * Unifies the Serum-style WT POS knob and Harmor-style time-agnostic image plane:
+ *   - "sync"     : advances linearly with the timeline clock (classic AllWave)
+ *   - "free"     : holds/scrubs directly at manual `targetU` (infinite artifact-free freeze)
+ *   - "pingpong" : smooth triangle oscillation across [uStart, uEnd] at `rateHz`
+ *   - "lfo"      : periodic modulation around `targetU` with `depth` and `rateHz`
+ *
+ * Supports Gol's two jump-smoothing behaviors:
+ *   - "always"    : continuous 1-pole exponential slew (`smoothMs`)
+ *   - "threshold" : instant snap when |rawU - u| > `jumpThresh` (crisp onsets), smooth otherwise
+ */
+export class WtPositionDriver {
+  constructor(opts = {}) {
+    this.mode = WT_DRIVE_MODES.includes(opts.mode) ? opts.mode : "sync";
+    this.u = clamp01(Number(opts.u) || 0);
+    this.rawU = this.u;
+    this.targetU = clamp01(opts.targetU !== undefined ? Number(opts.targetU) : this.u);
+    this.uStart = clamp01(Number(opts.uStart) || 0);
+    this.uEnd = clamp01(opts.uEnd !== undefined ? Number(opts.uEnd) : 1);
+    if (this.uEnd < this.uStart) { const t = this.uStart; this.uStart = this.uEnd; this.uEnd = t; }
+    this.rateHz = Math.max(0.02, Math.min(16, Number(opts.rateHz) || 0.35));
+    this.depth = Math.max(0, Math.min(0.5, Number(opts.depth) ?? 0.25));
+    this.lfoShape = opts.lfoShape === "tri" || opts.lfoShape === "saw" ? opts.lfoShape : "sine";
+    this.smoothMode = opts.smoothMode === "threshold" ? "threshold" : "always";
+    this.smoothMs = Math.max(0, Math.min(500, Number(opts.smoothMs ?? 28)));
+    this.jumpThresh = Math.max(0.005, Math.min(0.5, Number(opts.jumpThresh) || 0.08));
+    this.phase = 0;
+  }
+
+  configure(patch = {}) {
+    const prevMode = this.mode;
+    if (patch.mode !== undefined && WT_DRIVE_MODES.includes(patch.mode)) {
+      this.mode = patch.mode;
+    }
+    if (patch.uStart !== undefined || patch.uEnd !== undefined) {
+      const a = clamp01(patch.uStart !== undefined ? Number(patch.uStart) : this.uStart);
+      const b = clamp01(patch.uEnd !== undefined ? Number(patch.uEnd) : this.uEnd);
+      this.uStart = Math.min(a, b);
+      this.uEnd = Math.max(a, b);
+    }
+    if (patch.targetU !== undefined) this.targetU = clamp01(Number(patch.targetU) || 0);
+    if (patch.u !== undefined) {
+      this.u = clamp01(Number(patch.u) || 0);
+      this.rawU = this.u;
+    }
+    if (patch.rateHz !== undefined) this.rateHz = Math.max(0.02, Math.min(16, Number(patch.rateHz) || 0.35));
+    if (patch.depth !== undefined) this.depth = Math.max(0, Math.min(0.5, Number(patch.depth) || 0));
+    if (patch.lfoShape === "sine" || patch.lfoShape === "tri" || patch.lfoShape === "saw") {
+      this.lfoShape = patch.lfoShape;
+    }
+    if (patch.smoothMode === "always" || patch.smoothMode === "threshold") {
+      this.smoothMode = patch.smoothMode;
+    }
+    if (patch.smoothMs !== undefined) this.smoothMs = Math.max(0, Math.min(500, Number(patch.smoothMs) || 0));
+    if (patch.jumpThresh !== undefined) {
+      this.jumpThresh = Math.max(0.005, Math.min(0.5, Number(patch.jumpThresh) || 0.08));
+    }
+    // Seamless phase alignment when entering oscillation modes so WT POS glides from where it sits
+    if (this.mode !== prevMode) {
+      if (this.mode === "pingpong") {
+        const span = Math.max(1e-6, this.uEnd - this.uStart);
+        const norm = clamp01((this.u - this.uStart) / span);
+        this.phase = norm * 0.5;
+      } else if (this.mode === "lfo") {
+        this.phase = 0;
+      } else if (this.mode === "free" && patch.targetU === undefined) {
+        this.targetU = this.u;
+      }
+    }
+    return this;
+  }
+
+  setTarget(u, { snap = false } = {}) {
+    this.targetU = clamp01(Number(u) || 0);
+    if (snap) {
+      this.u = this.targetU;
+      this.rawU = this.targetU;
+    }
+  }
+
+  step(nSamples, sr, timelineDurSec = 1, speed = 1) {
+    const dt = Math.max(0, nSamples / Math.max(1, sr));
+    const span = Math.max(0, this.uEnd - this.uStart);
+
+    if (this.mode === "sync") {
+      const dur = Math.max(1e-4, Number(timelineDurSec) || 1);
+      const du = (dt * Math.max(0.01, Number(speed) || 1)) / dur;
+      if (span <= 1e-6) {
+        this.rawU = this.uStart;
+      } else {
+        let next = this.rawU + du;
+        if (next > this.uEnd || next < this.uStart) {
+          next = this.uStart + ((((next - this.uStart) % span) + span) % span);
+        }
+        this.rawU = next;
+      }
+      this.u = this.rawU;
+      return this.u;
+    }
+
+    if (this.mode === "free") {
+      this.rawU = this.targetU;
+    } else if (this.mode === "pingpong") {
+      this.phase = (this.phase + dt * this.rateHz) % 1;
+      const tri = this.phase < 0.5 ? this.phase * 2 : 2 - this.phase * 2;
+      this.rawU = this.uStart + tri * span;
+    } else if (this.mode === "lfo") {
+      this.phase = (this.phase + dt * this.rateHz) % 1;
+      let wave = 0;
+      if (this.lfoShape === "tri") {
+        wave = this.phase < 0.5 ? (this.phase * 4 - 1) : (3 - this.phase * 4);
+      } else if (this.lfoShape === "saw") {
+        wave = this.phase * 2 - 1;
+      } else {
+        wave = Math.sin(this.phase * Math.PI * 2);
+      }
+      this.rawU = Math.max(this.uStart, Math.min(this.uEnd, this.targetU + this.depth * wave));
+    }
+
+    if (this.smoothMode === "threshold" && Math.abs(this.rawU - this.u) > this.jumpThresh) {
+      this.u = this.rawU;
+    } else if (this.smoothMs <= 0.2 || dt <= 0) {
+      this.u = this.rawU;
+    } else {
+      const alpha = 1 - Math.exp(-dt / (this.smoothMs * 0.001));
+      this.u += (this.rawU - this.u) * alpha;
+    }
+    return this.u;
+  }
+
+  snapshot() {
+    return {
+      mode: this.mode,
+      u: this.u,
+      targetU: this.targetU,
+      uStart: this.uStart,
+      uEnd: this.uEnd,
+      rateHz: this.rateHz,
+      depth: this.depth,
+      lfoShape: this.lfoShape,
+      smoothMode: this.smoothMode,
+      smoothMs: this.smoothMs,
+      jumpThresh: this.jumpThresh,
+    };
+  }
+}
 
 export class AdditiveCore {
   /**
@@ -46,6 +203,8 @@ export class AdditiveCore {
       ? cfg.quadratureMode
       : "off";
     this.cosPlanes = cfg.cosPlanes || null;
+    this.freqPlanes = cfg.freqPlanes || null;
+    this.maxDevSemis = Number(cfg.maxDevSemis) || 12;
 
     this._updateTiming();
 
@@ -65,11 +224,30 @@ export class AdditiveCore {
       this.livePhase[p] = this.phase0[p];
     }
     this.planes = [];
+
+    // Reusable zero-GC scratch buffers for time-agnostic `renderField()`
+    this._colSin = new Float32Array(P);
+    this._colCos = new Float32Array(P);
+    this._colFreqDev = new Float32Array(P);
+    this._prevSin = new Float32Array(P);
+    this._prevCos = new Float32Array(P);
+    this._rackSin = new Float32Array(P);
+    this._rackCos = new Float32Array(P);
+    this._rackFreqs = new Float32Array(P);
+    this._rackScratch = new Float32Array(2 * P + 1);
+    this._fieldPrimed = false;
   }
 
   /** Reset continuous live-play oscillator phases back to Schroeder minimum-crest start. */
   resetLivePhase() {
     this.livePhase.set(this.phase0);
+    this._fieldPrimed = false;
+  }
+
+  /** Attach optional Harmor-style frequency-deviation planes ([0..1], 0.5 = neutral grid). */
+  setFreqPlanes(freqPlanes, maxDevSemis = undefined) {
+    this.freqPlanes = freqPlanes || null;
+    if (maxDevSemis !== undefined) this.maxDevSemis = Number(maxDevSemis) || 12;
   }
 
   _updateTiming() {
@@ -265,6 +443,259 @@ export class AdditiveCore {
 
     live.pitch = pitch;
     live.env = env;
+  }
+
+  /**
+   * Sample the multi-slot spectral plane as a single continuous, time-agnostic 2D surface
+   * indexed by dimensionless coordinate `u` in [0, 1].
+   *
+   * Seamlessly interpolates across slot boundaries (with per-slot gain trims baked in) when
+   * `slotFade` is false, so freezing, scrubbing, or oscillating WT POS never dips at seams.
+   */
+  sampleFieldColumn(u, outSin, outCos = null, outFreqDev = null, { slotFade = false } = {}) {
+    const { P, C, planes, cosPlanes, freqPlanes, slotGain, slotLen, fadeN } = this;
+    const S = planes.length;
+    if (!S || !P || !C) {
+      outSin.fill(0);
+      if (outCos) outCos.fill(0);
+      if (outFreqDev) outFreqDev.fill(0.5);
+      return false;
+    }
+
+    const totalCols = S * C;
+    const gCol = clamp01(Number(u) || 0) * Math.max(0, totalCols - 1);
+    const idx0 = Math.min(totalCols - 1, Math.floor(gCol));
+    const idx1 = Math.min(totalCols - 1, idx0 + 1);
+    const frac = gCol - idx0;
+    const w0 = 1 - frac;
+    const w1 = frac;
+
+    const slot0 = Math.floor(idx0 / C);
+    const c0 = idx0 - slot0 * C;
+    const slot1 = Math.floor(idx1 / C);
+    const c1 = idx1 - slot1 * C;
+
+    const p0 = planes[slot0];
+    const p1 = planes[slot1];
+    let g0 = slotGain ? slotGain[slot0] : 1;
+    let g1 = slotGain ? slotGain[slot1] : 1;
+
+    if (slotFade && fadeN > 0 && slotLen > 0) {
+      const fadeAt = (colIdx) => {
+        const pos = ((colIdx + 0.5) / C) * slotLen;
+        if (pos < fadeN) return 0.5 * (1 - Math.cos((Math.PI * pos) / fadeN));
+        if (pos >= slotLen - fadeN) {
+          const j = Math.max(0, slotLen - 1 - pos);
+          return 0.5 * (1 - Math.cos((Math.PI * j) / fadeN));
+        }
+        return 1;
+      };
+      g0 *= fadeAt(c0);
+      g1 *= fadeAt(c1);
+    }
+
+    const gw0 = g0 * w0;
+    const gw1 = g1 * w1;
+    for (let p = 0; p < P; p++) {
+      const row = p * C;
+      outSin[p] = p0[row + c0] * gw0 + p1[row + c1] * gw1;
+    }
+
+    let hasCos = false;
+    if (outCos && cosPlanes && (cosPlanes[slot0] || cosPlanes[slot1])) {
+      const cp0 = cosPlanes[slot0];
+      const cp1 = cosPlanes[slot1];
+      hasCos = true;
+      for (let p = 0; p < P; p++) {
+        const row = p * C;
+        const a0 = cp0 ? cp0[row + c0] * gw0 : 0;
+        const a1 = cp1 ? cp1[row + c1] * gw1 : 0;
+        outCos[p] = a0 + a1;
+      }
+    } else if (outCos) {
+      outCos.fill(0);
+    }
+
+    if (outFreqDev) {
+      if (freqPlanes && (freqPlanes[slot0] || freqPlanes[slot1])) {
+        const fp0 = freqPlanes[slot0];
+        const fp1 = freqPlanes[slot1];
+        for (let p = 0; p < P; p++) {
+          const row = p * C;
+          const d0 = fp0 ? fp0[row + c0] : 0.5;
+          const d1 = fp1 ? fp1[row + c1] : 0.5;
+          outFreqDev[p] = d0 * w0 + d1 * w1;
+        }
+      } else {
+        outFreqDev.fill(0.5);
+      }
+    }
+
+    return hasCos;
+  }
+
+  /**
+   * Time-agnostic continuous-phase renderer driven by dimensionless field coordinate `u` in [0, 1]
+   * (or an attached `WtPositionDriver`). Evaluates the optional pre-summation PartialRack once per
+   * 128-sample quantum and linearly ramps partial amplitudes across the block for silky, click-free
+   * freezing, scrubbing, and WT POS oscillation.
+   *
+   * Leaves deterministic offline `render()` 100% untouched.
+   */
+  renderField(out, n, field = {}) {
+    const {
+      P, sr, livePhase, baseFreqs, planes, gain,
+      _colSin, _colCos, _colFreqDev, _prevSin, _prevCos,
+      _rackSin, _rackCos, _rackFreqs, _rackScratch,
+    } = this;
+    if (!planes.length || !P || n <= 0) return;
+
+    const nyqLimit = sr * 0.485;
+    const invSrU32 = U32 / sr;
+    const timelineDur = Math.max(1e-4, (planes.length * this.slotDur));
+
+    let pitch = field.pitch ?? 1;
+    const targetPitch = field.targetPitch ?? pitch;
+    const glideAlpha = field.glideAlpha ?? 1;
+    let env = field.env ?? 1;
+    const targetEnv = field.targetEnv ?? env;
+    const envAlpha = field.envAlpha ?? 1;
+    let noteAgeSec = Math.max(0, Number(field.noteAgeSec) || 0);
+    const slotFade = !!field.slotFade;
+    const rack = field.rack || null;
+    const driver = field.driver || null;
+    const useRack = !isPartialRackIdentity(rack) || !!(this.freqPlanes && (!rack || rack.pitchScale > 1e-4));
+
+    let offset = 0;
+    while (offset < n) {
+      const chunk = Math.min(FIELD_BLOCK, n - offset);
+      const u = driver
+        ? driver.step(chunk, sr, timelineDur, this.speed)
+        : clamp01(Number(field.u) || 0);
+      field.u = u;
+
+      const hasFreqDev = !!this.freqPlanes;
+      const hasCos = this.sampleFieldColumn(
+        u,
+        _colSin,
+        this.cosPlanes ? _colCos : null,
+        hasFreqDev ? _colFreqDev : null,
+        { slotFade }
+      );
+
+      let targetSin = _colSin;
+      let targetCos = _colCos;
+      let activeFreqs = baseFreqs;
+
+      if (useRack) {
+        applyPartialRack(_colSin, baseFreqs, _rackSin, _rackFreqs, rack, {
+          noteAgeSec,
+          scratch: _rackScratch,
+          freqDev: hasFreqDev ? _colFreqDev : null,
+          maxDevSemis: this.maxDevSemis,
+        });
+        targetSin = _rackSin;
+        activeFreqs = _rackFreqs;
+        if (hasCos) {
+          applyPartialRack(_colCos, baseFreqs, _rackCos, null, rack, {
+            noteAgeSec,
+            scratch: _rackScratch,
+          });
+          targetCos = _rackCos;
+        }
+      }
+
+      if (!this._fieldPrimed) {
+        _prevSin.set(targetSin);
+        if (hasCos) _prevCos.set(targetCos);
+        else _prevCos.fill(0);
+        this._fieldPrimed = true;
+      }
+
+      const invChunk = 1 / chunk;
+      const startPitch = pitch;
+      const startEnv = env;
+
+      // Advance pitch & env smoothly across chunk while summing only active partials
+      // Pre-compute chunk end pitch/env so partial loops stay super tight
+      const pitchStep = glideAlpha >= 0.999 ? 0 : (targetPitch - pitch) * (1 - Math.pow(1 - glideAlpha, chunk)) * invChunk;
+      const midPitch = glideAlpha >= 0.999 ? targetPitch : pitch + pitchStep * (chunk * 0.5);
+
+      if (hasCos) {
+        for (let p = 0; p < P; p++) {
+          const fScaled = activeFreqs[p] * midPitch;
+          if (fScaled <= 0 || fScaled >= nyqLimit) continue;
+          const dph = Math.round(fScaled * invSrU32) >>> 0;
+          const s0 = _prevSin[p];
+          const s1 = targetSin[p];
+          const c0 = _prevCos[p];
+          const c1 = targetCos[p];
+          if (s0 === 0 && s1 === 0 && c0 === 0 && c1 === 0) {
+            livePhase[p] = (livePhase[p] + Math.imul(dph, chunk)) >>> 0;
+            continue;
+          }
+          const ds = (s1 - s0) * invChunk;
+          const dc = (c1 - c0) * invChunk;
+          let aSin = s0;
+          let aCos = c0;
+          let ph = livePhase[p];
+          let e = startEnv;
+          for (let k = 0; k < chunk; k++) {
+            e += (targetEnv - e) * envAlpha;
+            const v = aCos * SIN[((ph + QUARTER_TURN) >>> 0) >>> 20] + aSin * SIN[ph >>> 20];
+            out[offset + k] += v * gain * e;
+            ph = (ph + dph) >>> 0;
+            aSin += ds;
+            aCos += dc;
+          }
+          livePhase[p] = ph;
+        }
+      } else {
+        for (let p = 0; p < P; p++) {
+          const fScaled = activeFreqs[p] * midPitch;
+          if (fScaled <= 0 || fScaled >= nyqLimit) continue;
+          const dph = Math.round(fScaled * invSrU32) >>> 0;
+          const s0 = _prevSin[p];
+          const s1 = targetSin[p];
+          if (s0 === 0 && s1 === 0) {
+            livePhase[p] = (livePhase[p] + Math.imul(dph, chunk)) >>> 0;
+            continue;
+          }
+          const ds = (s1 - s0) * invChunk;
+          let aSin = s0;
+          let ph = livePhase[p];
+          let e = startEnv;
+          for (let k = 0; k < chunk; k++) {
+            e += (targetEnv - e) * envAlpha;
+            out[offset + k] += aSin * SIN[ph >>> 20] * gain * e;
+            ph = (ph + dph) >>> 0;
+            aSin += ds;
+          }
+          livePhase[p] = ph;
+        }
+      }
+
+      // Advance shared pitch, env, and noteAgeSec accurately for the next chunk
+      if (glideAlpha >= 0.999) {
+        pitch = targetPitch;
+      } else {
+        pitch = startPitch + (targetPitch - startPitch) * (1 - Math.pow(1 - glideAlpha, chunk));
+      }
+      if (envAlpha >= 0.999) {
+        env = targetEnv;
+      } else {
+        env = startEnv + (targetEnv - startEnv) * (1 - Math.pow(1 - envAlpha, chunk));
+      }
+      noteAgeSec += chunk / sr;
+
+      _prevSin.set(targetSin);
+      if (hasCos) _prevCos.set(targetCos);
+      offset += chunk;
+    }
+
+    field.pitch = pitch;
+    field.env = env;
+    field.noteAgeSec = noteAgeSec;
   }
 
   /**

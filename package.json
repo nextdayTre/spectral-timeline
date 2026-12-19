@@ -15,6 +15,7 @@
     "phone": "node scripts/phone-loop.mjs",
     "phone:spectro": "node scripts/phone-loop.mjs --page /studio/spectro.html",
     "phone:check": "node scripts/phone-loop.mjs --check",
+    "phone:mirror": "node scripts/phone-loop.mjs --mirror --page /studio/spectro.html",
     "agent": "node scripts/agent-cli.mjs",
     "mcp": "node scripts/mcp-server.mjs",
     "artifacts": "node scripts/gen-agent-artifacts.mjs",

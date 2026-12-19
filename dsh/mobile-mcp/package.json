@@ -1,0 +1,22 @@
+{
+  "name": "@local/mobile-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Connects mobile-next/mobile-mcp 1.0.23 over stdio so the agent can inspect and drive connected Android devices as mcp__mobile__<tool>.",
+  "exports": {
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

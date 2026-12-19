@@ -21,7 +21,7 @@ import { WorkletEngine } from "../src/engine/worklet-engine.js";
 import { demoFrames, buildFromFrames } from "../src/agent/build.mjs";
 import { initPwa } from "./pwa.js";
 
-const ROWS = 512;
+const ROWS = 1024;
 const CAP = 2048;
 const FRAMES = 24;
 const SLOT = 0.25; // 24 * 0.25s = 6.00s looping Plasma Showreel
@@ -32,7 +32,7 @@ const $ = (id) => document.getElementById(id);
 const S = {
   source: "mic",                // mic | demo
   mode: "idle",                 // idle | live | demo | frozen
-  medium: "hybrid",             // hybrid | particles | pixels
+  medium: "hybrid",             // hybrid | clean | particles | pixels
   multiRes: true,               // dual 8192+1024 FFT vs single 4096 FFT
   fftSize: 8192,                // low-band high-res FFT (5.86 Hz/bin)
   fastFftSize: 1024,            // high-band crisp transient FFT (21 ms)
@@ -73,6 +73,8 @@ const off = document.createElement("canvas");
 const offCtx = off.getContext("2d", { alpha: false });
 
 let colImg = scrollCtx.createImageData(1, ROWS);
+let cleanPrevCol = null;
+const cleanMixCol = new Float32Array(ROWS);
 let loBinDb = new Float32Array(S.fftSize / 2 + 1);
 let hiBinDb = new Float32Array(S.fastFftSize / 2 + 1);
 
@@ -120,6 +122,7 @@ function clearScrollCanvas() {
   scrollCtx.fillRect(0, 0, scrollCanvas.width, scrollCanvas.height);
   scrollRemPx = 0;
   lastScrollMs = 0;
+  cleanPrevCol = null;
 }
 
 // ---------- radial-glow sprite bank for silky additive particle highlights ----------
@@ -192,12 +195,14 @@ function setLiveChrome(active) {
 }
 function setMediumUi(m) {
   S.medium = m;
-  const lbl = m === "hybrid" ? "Hybrid" : (m === "particles" ? "Particles" : "Pixels");
+  const labels = { hybrid: "Hybrid", clean: "Clean", particles: "Particles", pixels: "Pixels" };
+  const lbl = labels[m] || "Pixels";
   if ($("btn-medium")) {
     $("btn-medium").textContent = lbl;
-    $("btn-medium").classList.toggle("on", m !== "pixels");
+    $("btn-medium").classList.toggle("on", m === "hybrid" || m === "particles");
   }
   if ($("medium")) $("medium").value = m;
+  cleanPrevCol = null;
   lastFrozenKey = null;
 }
 function setSourceUi(src) {
@@ -501,22 +506,7 @@ function updateLiveEnvelope(col) {
  * Uses a soft S-curve luminance response so quiet room texture stays velvety while vocal/musical
  * harmonics glow incandescent white — matching Spectrolite's effortless legibility.
  */
-function paintScrollColumns(col, stepPx) {
-  const W = scrollCanvas.width;
-  const H = ROWS;
-  const step = Math.max(1, Math.min(12, stepPx | 0));
-
-  scrollCtx.globalCompositeOperation = "copy";
-  scrollCtx.drawImage(scrollCanvas, step, 0, W - step, H, 0, 0, W - step, H);
-  scrollCtx.globalCompositeOperation = "source-over";
-
-  const lut = getLut(S.colormap);
-  const lo = S.lowDb;
-  const invSpan = 1 / Math.max(1e-6, S.highDb - lo);
-  const gate = S.gateDb;
-  const gamma = S.gamma;
-  const data = colImg.data;
-
+function shadeColumnInto(data, col, H, lut, lo, invSpan, gate, gamma) {
   for (let y = 0; y < H; y++) {
     const dbVal = col[y];
     let v = (gate > lo && dbVal < gate) ? 0 : (dbVal - lo) * invSpan;
@@ -534,10 +524,62 @@ function paintScrollColumns(col, stepPx) {
     data[o + 2] = lut[idx + 2];
     data[o + 3] = 255;
   }
+}
+
+function paintScrollColumns(col, stepPx) {
+  const W = scrollCanvas.width;
+  const H = ROWS;
+  const step = Math.max(1, Math.min(12, stepPx | 0));
+
+  scrollCtx.globalCompositeOperation = "copy";
+  scrollCtx.drawImage(scrollCanvas, step, 0, W - step, H, 0, 0, W - step, H);
+  scrollCtx.globalCompositeOperation = "source-over";
+
+  const lut = getLut(S.colormap);
+  const lo = S.lowDb;
+  const invSpan = 1 / Math.max(1e-6, S.highDb - lo);
+  const gate = S.gateDb;
+  const gamma = S.gamma;
+  shadeColumnInto(colImg.data, col, H, lut, lo, invSpan, gate, gamma);
 
   for (let dx = 0; dx < step; dx++) {
     scrollCtx.putImageData(colImg, W - step + dx, 0);
   }
+}
+
+// Clean: blend the previous analysis column into the current one across the
+// frame's horizontal step, then append the `step` distinct columns. The effect
+// modes repeat one column across the step; this path removes those slabs.
+function paintCleanColumns(col, stepPx) {
+  const W = scrollCanvas.width;
+  const H = ROWS;
+  const step = Math.max(1, Math.min(48, stepPx | 0));
+
+  scrollCtx.globalCompositeOperation = "copy";
+  scrollCtx.drawImage(scrollCanvas, step, 0, W - step, H, 0, 0, W - step, H);
+  scrollCtx.globalCompositeOperation = "source-over";
+
+  const lut = getLut(S.colormap);
+  const lo = S.lowDb;
+  const invSpan = 1 / Math.max(1e-6, S.highDb - lo);
+  const gate = S.gateDb;
+  const gamma = S.gamma;
+  const prev = cleanPrevCol;
+  for (let dx = 0; dx < step; dx++) {
+    const t = prev ? (dx + 1) / step : 1;
+    if (prev) {
+      for (let y = 0; y < H; y++) {
+        const a = prev[y];
+        cleanMixCol[y] = a + (col[y] - a) * t;
+      }
+    } else {
+      cleanMixCol.set(col);
+    }
+    shadeColumnInto(colImg.data, cleanMixCol, H, lut, lo, invSpan, gate, gamma);
+    scrollCtx.putImageData(colImg, W - step + dx, 0);
+  }
+  if (!cleanPrevCol) cleanPrevCol = new Float32Array(H);
+  cleanPrevCol.set(col);
 }
 
 function stepLive(nowMs) {
@@ -579,7 +621,8 @@ function stepLive(nowMs) {
   }
 
   updateLiveEnvelope(col);
-  paintScrollColumns(col, stepPx);
+  if (S.medium === "clean") paintCleanColumns(col, stepPx);
+  else paintScrollColumns(col, stepPx);
 
   // Also record into SpectrogramField + ParticleField for freeze/pan and dynamic particle highlights
   const tCenter = now - S.fastFftSize / (2 * src.audioCtx.sampleRate);
@@ -689,16 +732,17 @@ function drawOverlay(t0, t1) {
 
   // Subtle right-margin Hz ticks (kept ultra-quiet so the spectrogram stays hero)
   if (S.axisLabels) {
-    g.font = `9px "JetBrains Mono", ui-monospace, monospace`;
+    const clean = S.medium === "clean";
+    g.font = `${clean ? 10.5 : 9}px "JetBrains Mono", ui-monospace, monospace`;
     g.textBaseline = "middle";
     g.textAlign = "right";
     for (const f of hzTicksForBand()) {
       const y = yNormForHz(f) * ch;
       if (y < 24 || y > ch - 24) continue;
-      g.strokeStyle = "rgba(220,235,248,0.055)";
+      g.strokeStyle = clean ? "rgba(220,235,248,0.09)" : "rgba(220,235,248,0.055)";
       g.lineWidth = 1;
       g.beginPath(); g.moveTo(0, y + 0.5); g.lineTo(scanXCss, y + 0.5); g.stroke();
-      g.fillStyle = "rgba(214,228,240,0.42)";
+      g.fillStyle = clean ? "rgba(226,238,248,0.66)" : "rgba(214,228,240,0.42)";
       const label = f >= 1000 ? `${(f / 1000).toFixed(f % 1000 ? 1 : 0)}k` : String(f);
       g.fillText(label, cw - 7, y);
     }
@@ -748,14 +792,14 @@ function frame() {
     g.fillStyle = "#000";
     g.fillRect(0, 0, plotW, plotH);
 
-    if (S.medium === "pixels" || S.medium === "hybrid") {
+    if (S.medium === "pixels" || S.medium === "hybrid" || S.medium === "clean") {
       g.save();
       g.globalAlpha = S.medium === "hybrid" ? 0.92 : 1.0;
       g.imageSmoothingEnabled = true;
       g.imageSmoothingQuality = "high";
       g.drawImage(scrollCanvas, 0, 0, scrollCanvas.width, ROWS, 0, 0, scanW, plotH);
       g.restore();
-      drawBloomPass(scrollCanvas);
+      if (S.medium !== "clean") drawBloomPass(scrollCanvas);
     }
 
     if (S.medium === "particles" || S.medium === "hybrid") {
@@ -783,12 +827,12 @@ function frame() {
 
   if (field.count > 0) {
     const proj = field.project({ t0, t1, outW, outH: ROWS, lowDb: -300, highDb: 0, interpTime: true });
-    if (S.medium === "pixels" || S.medium === "hybrid") {
+    if (S.medium === "pixels" || S.medium === "hybrid" || S.medium === "clean") {
       const norm = normalizeDb(proj.db, { lowDb: S.lowDb, highDb: S.highDb, gateDb: S.gateDb });
       const rgba = buildRgba(norm, outW, ROWS, { colormap: S.colormap, gamma: S.gamma, gate: 0 });
       offCtx.putImageData(new ImageData(rgba, outW, ROWS), 0, 0);
       g.drawImage(off, 0, 0, outW, ROWS, 0, 0, scanW, plotH);
-      drawBloomPass(off);
+      if (S.medium !== "clean") drawBloomPass(off);
     }
     if (S.medium === "particles" || S.medium === "hybrid") {
       renderParticles(t0, t1, nowMs);
@@ -821,8 +865,9 @@ function updateStats(nowMs) {
   };
   const el = $("stats");
   if (el && $("sheet").classList.contains("on")) {
+    const bloomOn = S.bloom && S.medium !== "clean";
     el.textContent =
-      `${fps.toFixed(0)} fps · ${frameMs.toFixed(1)} ms/frame · ${S.medium}${S.bloom ? " + bloom" : ""}\n` +
+      `${fps.toFixed(0)} fps · ${frameMs.toFixed(1)} ms/frame · ${S.medium}${bloomOn ? " + bloom" : ""}\n` +
       `${S.multiRes ? `dual-FFT ${S.fftSize}+${S.fastFftSize}` : `FFT ${S.fftSize}`} · ${fmtBand(S.band)}\n` +
       `${field.count} cols (${colRate.toFixed(0)}/s) · ${lastRenderedParticles} peaks · ${scrollCanvas.width}×${ROWS}\n` +
       `dB ${S.lowDb.toFixed(0)}..${S.highDb.toFixed(0)} · dpr ${dpr.toFixed(2)}`;
@@ -875,7 +920,7 @@ $("btn-start-mic").addEventListener("click", () => switchSource("mic"));
 $("btn-start-demo").addEventListener("click", () => switchSource("demo"));
 
 if ($("btn-medium")) {
-  const order = ["hybrid", "particles", "pixels"];
+  const order = ["hybrid", "clean", "particles", "pixels"];
   $("btn-medium").addEventListener("click", () => {
     const next = order[(order.indexOf(S.medium) + 1) % order.length];
     setMediumUi(next);
@@ -1038,6 +1083,7 @@ const pwa = initPwa({
 window.__SPECTRO = {
   state: S, field, particles, demo: DEMO, pwa,
   startMic, startDemo, stopDemo, switchSource, setMedium: setMediumUi,
+  stats: () => lastStats,
   position: () => (S.source === "demo" && DEMO.engine ? DEMO.engine.position : t1Now()),
   setSource: switchSource,
 };

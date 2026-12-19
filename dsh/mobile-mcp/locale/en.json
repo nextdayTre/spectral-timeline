@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Mobile MCP",
+    "description": "Connects the mobile-next/mobile-mcp server over stdio so the agent can inspect and drive connected Android devices as mcp__mobile__<tool>: list devices and apps, save screenshots, read the accessibility tree, tap, type, swipe, open URLs, record the screen and pull device logs. The server is pinned to @mobilenext/mobile-mcp 1.0.23, launches through Node's npx, adds the WinGet platform-tools folder to PATH for adb, and disables telemetry. A device must be connected with USB debugging authorized; the tools cannot act without one. Tools load on demand: call mcp__mobile__load_tools before first use. Turning the plugin off removes the tools and leaves devices untouched."
+  }
+}

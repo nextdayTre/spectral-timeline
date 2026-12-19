@@ -69,6 +69,7 @@ allwave/
 │   ├── engine/         # Pure DSP: additive-core, worklet-engine, adaptive-adsr, mastering, stft, spectrofield, tracks, consensus
 │   └── agent/          # 8-tool registry, triad parser, timeline builder, deeplink codec, PNG/MP3 helpers
 ├── scripts/            # agent-cli.mjs, mcp-server.mjs, gen-agent-artifacts.mjs, phone-loop.mjs
+├── dsh/mobile-mcp/     # DSH MCP bundle: mobile-next/mobile-mcp as mcp__mobile__* tools
 ├── agent/              # Generated manifest.json + canonical per-tool example envelopes
 ├── docs/               # FOURIER-SPEC, SUITE-CAUSALITY, AGENT-INTERFACE, ACOUSTIC-CONSENSUS, aql_v2_concept_engineering_framework, MOBILE-RECON
 ├── review/             # Dev server + headless Chrome verification harnesses

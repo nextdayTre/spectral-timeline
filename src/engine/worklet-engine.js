@@ -9,6 +9,7 @@
 import { AudioEngine, registerEngine } from "./engine.js";
 import { LevelModel, CREST_MAX } from "./level.js";
 import { timelineDuration, validateTimeline } from "./timeline.js";
+import { normalizePartialRack } from "./partial-rack.js";
 
 const PROCESSOR_URL = new URL("./worklet-processor.js", import.meta.url);
 
@@ -40,6 +41,9 @@ export class WorkletEngine extends AudioEngine {
     this.kneeThreshold = 0.7;
     this.speed = 1;
     this.autoStretch = false;
+    this._wtPos = 0;
+    this._wtDrive = { mode: "sync", targetU: 0, rateHz: 0.35, depth: 0.25, smoothMode: "always", smoothMs: 28 };
+    this._partialRack = normalizePartialRack(null);
   }
 
   async init({ sampleRate = 48000, latencyHint = "interactive" } = {}) {
@@ -112,11 +116,14 @@ export class WorkletEngine extends AudioEngine {
           P: timeline.P, C: timeline.C, slotDur: timeline.slotDur,
           freqs: timeline.freqs, planes: timeline.planes,
           cosPlanes: timeline.cosPlanes || null,
+          freqPlanes: timeline.freqPlanes || null,
           quadratureMode: timeline.quadratureMode || "off",
           speed: this.speed,
           slotGain,
         },
         gain, kneeThreshold, loop, autoStretch: this.autoStretch,
+        wtDrive: this._wtDrive,
+        partialRack: this._partialRack,
       },
     });
     this.node.connect(this._analyser);
@@ -131,8 +138,13 @@ export class WorkletEngine extends AudioEngine {
       if (m.type === "tick") {
         this._posSamples = m.pos | 0;
         this._lastTick = { pos: m.pos | 0, at: this.ctx.currentTime };
+        if (typeof m.u === "number") this._wtPos = m.u;
         if (typeof m.pitch === "number") this._pitchRatio = m.pitch;
         this.emit("position", this.position);
+      } else if (m.type === "wtDrive" && m.drive) {
+        this._wtDrive = { ...this._wtDrive, ...m.drive };
+        this._wtPos = m.drive.u;
+        this.emit("wtDrive", this._wtDrive);
       } else if (m.type === "noteEnded") {
         this._posSamples = m.pos | 0;
         this._liveMode = false;
@@ -227,6 +239,35 @@ export class WorkletEngine extends AudioEngine {
     if (this.node) this.node.port.postMessage({ type: "liveSlot", slotIndex });
   }
 
+  /**
+   * Configure the audio-thread dimensionless WT POS coordinate driver (`sync` | `free` | `pingpong` | `lfo`).
+   * Unifies timeline playback, Harmor-style freeze/scrub, and Serum-style WT position oscillation.
+   */
+  setWtDrive(config = {}, { snap = false } = {}) {
+    this._wtDrive = { ...this._wtDrive, ...config };
+    if (config.targetU !== undefined && snap) this._wtPos = Math.max(0, Math.min(1, Number(config.targetU) || 0));
+    if (this.node) this.node.port.postMessage({ type: "wtDrive", config: this._wtDrive, snap: !!snap });
+    this.emit("wtDrive", this._wtDrive);
+  }
+
+  /** Fast-path manual WT POS scrub / freeze target in [0, 1]. */
+  setWtTarget(u, { snap = false } = {}) {
+    const v = Math.max(0, Math.min(1, Number(u) || 0));
+    this._wtDrive.targetU = v;
+    if (snap || this._wtDrive.mode === "free") {
+      this._wtPos = v;
+      this._posSamples = Math.round(v * this._total);
+    }
+    if (this.node) this.node.port.postMessage({ type: "wtTarget", u: v, snap: !!snap });
+  }
+
+  /** Update the pre-summation PartialRack (tilt, formant, prism, blur, pluck, pitchScale). */
+  setPartialRack(rack = {}) {
+    this._partialRack = normalizePartialRack({ ...this._partialRack, ...rack });
+    if (this.node) this.node.port.postMessage({ type: "partialRack", rack: this._partialRack });
+    this.emit("partialRack", this._partialRack);
+  }
+
   pause() {
     if (!this.node || this._state !== "playing") return;
     const t = this.ctx.currentTime;
@@ -305,11 +346,18 @@ export class WorkletEngine extends AudioEngine {
   get position() {
     if (!this.ctx) return 0;
     if (this._state === "playing") {
+      if (this._wtDrive.mode !== "sync") {
+        return this._wtPos * this.duration;
+      }
       const dt = Math.max(0, this.ctx.currentTime - this._lastTick.at);
       return Math.min(this.duration, this._lastTick.pos / this._sr + dt);
     }
     return this._posSamples / this._sr;
   }
+
+  get wtPos() { return this._wtPos; }
+  get wtDrive() { return { ...this._wtDrive }; }
+  get partialRack() { return { ...this._partialRack }; }
 
   get duration() { return this._total / this._sr; }
   get state() { return this._state; }

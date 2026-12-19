@@ -314,7 +314,7 @@ The working paths, in order:
 
 | Path | URL | Mic | Demo | Notes |
 |---|---|---|---|---|
-| **adb reverse** (preferred) | `http://localhost:4173/studio/spectro.html` | yes | yes | `npm run phone:spectro`; needs USB debugging + File transfer mode |
+| **adb reverse** (preferred) | `http://localhost:<port>/studio/spectro.html` | yes | yes | `npm run phone:spectro` (or `npm run phone:mirror` for a docked, always-on-top scrcpy window beside the chat; it auto-serves the studio on the first free port from 4173 upward and prints the port); needs USB debugging + File transfer mode. If scrcpy wedges the A16's USB ADB link (Android 16), switch adb to TCP/IP (`adb tcpip 5555`, `adb connect <phone-wlan-ip>:5555`); `phone-loop --mirror` prefers the TCP/IP device |
 | **Cloudflare quick tunnel** | `https://<name>.trycloudflare.com/studio/spectro.html` | yes | yes | `cloudflared tunnel --url http://127.0.0.1:4173`; no ADB, but public/temporary |
 | LAN `http://` | `http://192.168.1.158:4173/...` | no | **no** | `audioWorklet` is undefined outside a secure context |
 

@@ -1,0 +1,28 @@
+# Connects mobile-next/mobile-mcp 1.0.23 over stdio to DSH.
+#
+# - serverName "mobile" publishes every tool as mcp__mobile__<rawName>.
+# - toolLoading: on-demand keeps the 36 tool schemas out of every request; load
+#   only the ones a task needs with mcp__mobile__load_tools.
+# - adb is not on this machine's PATH (platform-tools was installed by WinGet),
+#   so the server process prepends that folder to its inherited PATH.
+# - Telemetry is disabled. The version is pinned so tool names stay stable.
+- insert:
+    - id: mobile-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: mobile
+        transport: stdio
+        command: 'C:\Program Files\nodejs\node.exe'
+        args:
+          - 'C:\Program Files\nodejs\node_modules\npm\bin\npx-cli.js'
+          - '-y'
+          - '@mobilenext/mobile-mcp@1.0.23'
+        env:
+          PATH: !!js "process.env.LOCALAPPDATA + '\\\\Microsoft\\\\WinGet\\\\Packages\\\\Google.PlatformTools_Microsoft.Winget.Source_8wekyb3d8bbwe\\\\platform-tools;' + process.env.PATH"
+          MOBILEMCP_DISABLE_TELEMETRY: '1'
+          DO_NOT_TRACK: '1'
+        cwd: 'C:\Users\trevor\Documents\itwave'
+        startupTimeoutMs: 90000
+        toolCallTimeoutMs: 120000
+        toolLoading: on-demand
+        failOnStartupError: true

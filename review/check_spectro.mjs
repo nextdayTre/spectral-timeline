@@ -104,11 +104,29 @@ await sleep(1300);
 await shot("spectro-mic-a16.png");
 const mic = await evalJs(`window.__SPECTRO ? { mode: __SPECTRO.state.mode, cols: __SPECTRO.field.count, why: document.getElementById('why').textContent, status: document.getElementById('status').textContent } : null`);
 
+// CLEAN MODE: switch to Clean, restart the demo from a cleared field, and
+// capture the clean waterfall at the same phone viewport.
+await evalJs(`window.__SPECTRO.setMedium("clean")`);
+await evalJs(`document.querySelector('#source-seg button[data-source=demo]').click()`);
+await sleep(3000);
+await shot("spectro-demo-clean-a16.png");
+const clean = await evalJs(`(() => {
+  const s = window.__SPECTRO;
+  if (!s) return null;
+  return {
+    mode: s.state.mode, medium: s.state.medium, fieldRows: s.field.rows,
+    button: document.getElementById('btn-medium').textContent,
+    select: document.getElementById('medium').value,
+    canvas: [document.getElementById('plot').width, document.getElementById('plot').height],
+    stats: s.stats ? s.stats() : null,
+  };
+})()`);
+
 const problems = [];
 for (const e of events) {
   if (e.method === "Runtime.exceptionThrown") problems.push("EXCEPTION: " + (e.params.exceptionDetails.exception?.description || e.params.exceptionDetails.text));
   else if (e.method === "Runtime.consoleAPICalled" && e.params.type === "error") problems.push("console: " + e.params.args.map(a => a.value ?? a.description ?? a.type).join(" "));
   else if (e.method === "Log.entryAdded" && e.params.entry.level === "error") problems.push("log: " + e.params.entry.text);
 }
-console.log(JSON.stringify({ layout, demoReady, demo, micReady, mic, problems: problems.slice(0, 20) }, null, 2));
+console.log(JSON.stringify({ layout, demoReady, demo, micReady, mic, clean, problems: problems.slice(0, 20) }, null, 2));
 ws.close(); chrome.kill(); process.exit(0);

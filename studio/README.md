@@ -19,7 +19,7 @@ All five `studio/` surfaces share one obsidian design system ([`suite-shell.css`
 | [`studio/index.html`](./index.html) | **Spectral Studio** — Two-View Nota-style DAW Timeline ⇄ Fullscreen/Pop-Out Optical Bench, 4-Oscillator 3D Rack, Slide-Over Export & Pre-Flight Drawer | `npm run verify:bridge` |
 | [`studio/synth.html`](./synth.html) | **Live Adaptive Synth** — Webcam / Screen / Test Pattern → 4-Voice Dynamic-Adaptive ADSR Klein $V_4$ `AudioWorklet` → Live STFT + V4 Bridge + 4-Osc Rack + L2 WAV Capture | `npm run check:synth` |
 | [`studio/live.html`](./live.html) | **Live Mic** — phone-first `0–20 kHz` room microphone spectrogram (`SpectrogramField`, tap-freeze, pan/pinch, replay, offline PWA) | `npm run test:live` |
-| [`studio/spectro.html`](./spectro.html) | **Spectro** — unified `0–20 kHz` live Mic + live-STFT Plasma Demo with `Hybrid / Particles / Pixels` toggle and installable offline PWA (`/sw.js`, `manifest.webmanifest`) | `npm run check:spectro` |
+| [`studio/spectro.html`](./spectro.html) | **Spectro** — unified `0–20 kHz` live Mic + live-STFT Plasma Demo with `Clean / Hybrid / Particles / Pixels` rendering toggle and installable offline PWA (`/sw.js`, `manifest.webmanifest`) | `npm run check:spectro` |
 | [`studio/source.html`](./source.html) | **Image → Air** — phone-first single-image `mobile-air` playback on the identical `SpectrogramField` display | `npm run check:source` |
 | [`studio/consensus.html`](./consensus.html) | **Category Wave** — anonymous classroom/group 1D waveshaping polls, Host FM Trust Vector & `Ø` trivia null | `node test_consensus.mjs` |
 
@@ -75,7 +75,9 @@ Phone-first pair sharing one `SpectrogramField` projection (`src/engine/spectrof
 
 - **Gestures (`live.html`):** tap plot to freeze/resume · drag frozen view to pan · pinch/wheel to zoom time (`1–30 s`) · `● Mic` / `▶ Play` / `⟲ Live` · `⋯` settings sheet.
 - **Measured on Galaxy A16 (SM-S166V, Android 16, Chrome 156):** 48 kHz strict constraints (`echoCancellation/noiseSuppression/autoGainControl: false`), 52–90 fps, `liveNow()` wall-anchored smooth display clock, smoothed 20th-percentile auto dB window.
-- **Secure context required for mic/webcam:** `npm run phone` configures `adb reverse tcp:4173 tcp:4173` and opens `http://localhost:4173/studio/live.html` (`npm run phone:check` inspects device/reverses).
+- **Secure context required for mic/webcam:** `npm run phone` configures `adb reverse tcp:<port> tcp:<port>` and opens `http://localhost:<port>/studio/live.html` (`npm run phone:check` inspects device/reverses). The port defaults to 4173 but the script auto-serves the studio on the first free port and prints the URL. `npm run phone:mirror` opens Spectro and adds a scrcpy window docked right, always on top; add `-- --page /studio/live.html` to mirror Live instead.
+- **Spectro rendering modes:** `Clean` blends each new FFT column with the previous one across the frame's horizontal step, uses a 1024-row field (the other modes share that row count now) and draws no bloom or particle layer; axis labels are larger/brighter in Clean. It is selected from the medium button or `⋯` settings and remains additive — Hybrid is still the boot default. On the A16 with live mic, 11 s window, linear 0–20 kHz and `harmor_blue` (2026-12-18): Clean measured 55 fps rAF / ~17 ms per app frame; Pixels measured 34 fps rAF / ~29 ms. `review/check_spectro.mjs` now also captures `spectro-demo-clean-a16.png` and checks `field.rows === 1024`.
+- **Known Spectro issue:** the current `DEMO` path feeds the live analyser into the scrolling waterfall. The intended phone demo is the locked full-window Plasma image with a walking playhead (see `docs/MOBILE-SPECTROGRAM.md` §2), so use **live mic**, not DEMO, for A16 rendering comparisons until that path is fixed.
 
 ---
 

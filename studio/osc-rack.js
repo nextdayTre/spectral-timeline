@@ -219,6 +219,7 @@ export function createOscRack(container, opts = {}) {
     muted: false,
     solo: false,
     sync: true,
+    wtMode: "sync", // "sync" (timeline) | "free" (time-agnostic freeze/scrub) | "osc" (oscillating WT POS)
     wtPos: idx === 0 ? 0.25 : idx === 1 ? 0.45 : idx === 2 ? 0.62 : 0.78,
     level: 0.85,
     phaseDeg: spec.defaultPhase,
@@ -305,7 +306,7 @@ export function createOscRack(container, opts = {}) {
           <div class="osc-knob-meta">
             <div class="osc-knob-top">
               <span class="osc-knob-lbl">WT POS</span>
-              <button type="button" class="osc-sync on" aria-pressed="true" title="Sync WT POS with timeline playhead">SYNC</button>
+              <button type="button" class="osc-sync on" aria-pressed="true" title="Cycle WT POS mode: SYNC (timeline) → FREE (time-agnostic freeze/scrub) → OSC (oscillate through frames)">SYNC</button>
             </div>
             <span class="osc-knob-val" data-v="wt">${(osc.wtPos * 100).toFixed(1)}%</span>
           </div>
@@ -369,9 +370,12 @@ export function createOscRack(container, opts = {}) {
       });
     }
 
-    // SYNC toggle
+    // SYNC / FREE / OSC coordinate-driver mode cycle
+    const modeOrder = opts.allowOscMode === false ? ["sync", "free"] : ["sync", "free", "osc"];
     osc.els.sync.addEventListener("click", () => {
-      osc.sync = !osc.sync;
+      const curIdx = modeOrder.indexOf(osc.wtMode);
+      osc.wtMode = modeOrder[(curIdx + 1) % modeOrder.length];
+      osc.sync = osc.wtMode === "sync";
       syncCardDom(osc);
       onChange(osc.idx, snapshotOsc(osc), "sync");
     });
@@ -382,7 +386,7 @@ export function createOscRack(container, opts = {}) {
       syncCardDom(osc);
       drawOsc(osc);
       onChange(osc.idx, snapshotOsc(osc), "wtPos");
-      if (osc.sync) onScrub(v, osc.idx);
+      if (osc.wtMode === "sync" || osc.wtMode === "free") onScrub(v, osc.idx, osc.wtMode);
     }, { min: 0, max: 1, defaultVal: 0, step: 0.03 });
 
     bindKnob(osc.els.lvlSvg, () => osc.level, (v) => {
@@ -408,7 +412,7 @@ export function createOscRack(container, opts = {}) {
       syncCardDom(osc);
       drawOsc(osc);
       onChange(osc.idx, snapshotOsc(osc), "wtPos");
-      if (osc.sync) onScrub(v, osc.idx);
+      if (osc.wtMode === "sync" || osc.wtMode === "free") onScrub(v, osc.idx, osc.wtMode);
     };
     osc.els.scopeWrap.addEventListener("pointerdown", (e) => {
       scrubbing = true;
@@ -430,7 +434,8 @@ export function createOscRack(container, opts = {}) {
       idx: osc.idx,
       muted: osc.muted,
       solo: osc.solo,
-      sync: osc.sync,
+      sync: osc.wtMode === "sync",
+      wtMode: osc.wtMode,
       wtPos: osc.wtPos,
       level: osc.level,
       phaseDeg: osc.phaseDeg,
@@ -445,8 +450,10 @@ export function createOscRack(container, opts = {}) {
     osc.els.pwr.setAttribute("aria-pressed", String(!osc.muted));
     osc.els.solo.classList.toggle("on", osc.solo);
     osc.els.solo.setAttribute("aria-pressed", String(osc.solo));
-    osc.els.sync.classList.toggle("on", osc.sync);
-    osc.els.sync.setAttribute("aria-pressed", String(osc.sync));
+    osc.els.sync.classList.toggle("on", osc.wtMode === "sync");
+    osc.els.sync.classList.toggle("osc", osc.wtMode === "osc");
+    osc.els.sync.textContent = osc.wtMode === "osc" ? "OSC" : (osc.wtMode === "free" ? "FREE" : "SYNC");
+    osc.els.sync.setAttribute("aria-pressed", String(osc.wtMode !== "free"));
     updateKnobSvg(osc.els.wtSvg, osc.wtPos);
     updateKnobSvg(osc.els.lvlSvg, osc.level);
     updateKnobSvg(osc.els.phSvg, osc.phaseDeg / 360);
@@ -693,10 +700,12 @@ export function createOscRack(container, opts = {}) {
       drawOsc(osc);
     },
 
-    setTimelinePos(frac) {
+    setTimelinePos(frac, { driveMode = "sync" } = {}) {
       const f = Math.max(0, Math.min(1, Number(frac) || 0));
+      const isOscDrive = driveMode === "pingpong" || driveMode === "lfo";
       for (const osc of oscs) {
-        if (!osc.sync) continue;
+        const follow = osc.wtMode === "sync" || (isOscDrive && osc.wtMode === "osc");
+        if (!follow) continue;
         if (Math.abs(osc.wtPos - f) > 0.0015) {
           osc.wtPos = f;
           syncCardDom(osc);
@@ -710,7 +719,13 @@ export function createOscRack(container, opts = {}) {
       if (!osc) return;
       if (patch.muted !== undefined) osc.muted = !!patch.muted;
       if (patch.solo !== undefined) osc.solo = !!patch.solo;
-      if (patch.sync !== undefined) osc.sync = !!patch.sync;
+      if (patch.wtMode !== undefined && (patch.wtMode === "sync" || patch.wtMode === "free" || patch.wtMode === "osc")) {
+        osc.wtMode = patch.wtMode;
+        osc.sync = osc.wtMode === "sync";
+      } else if (patch.sync !== undefined) {
+        osc.sync = !!patch.sync;
+        osc.wtMode = osc.sync ? "sync" : "free";
+      }
       if (patch.wtPos !== undefined) osc.wtPos = Math.max(0, Math.min(1, Number(patch.wtPos) || 0));
       if (patch.level !== undefined) osc.level = Math.max(0, Math.min(1, Number(patch.level) || 0));
       if (patch.phaseDeg !== undefined) osc.phaseDeg = ((Number(patch.phaseDeg) || 0) % 360 + 360) % 360;

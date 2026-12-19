@@ -188,7 +188,7 @@
         <button class="btn" id="btn-start-demo">▶ Play Plasma demo</button>
         <button class="btn" id="btn-install-hero" hidden style="border-color:rgba(52,222,134,.45); color:var(--green-soft)">＋ Add AllWave App to Home Screen</button>
       </div>
-      <p>Dual-resolution 60 fps live spectrogram (30 Hz–20 kHz log or 0–20 kHz linear) with optical phosphor bloom and dynamic spectral particles.</p>
+      <p>Dual-resolution live spectrogram (30 Hz–20 kHz log or 0–20 kHz linear) with Clean, Pixels, Hybrid and Particles rendering.</p>
       <p id="why" style="color:var(--rose)"></p>
     </div>
     <div id="hint">tap to freeze · pinch to zoom time · drag a frozen view to pan</div>
@@ -198,7 +198,7 @@
 
   <div id="bar">
     <button class="btn primary wide" id="btn-primary">● Mic</button>
-    <button class="btn" id="btn-medium" title="Switch spectrogram rendering medium: Pixels, Hybrid, or Dynamic Particles">Hybrid</button>
+    <button class="btn" id="btn-medium" title="Switch spectrogram rendering medium: Clean, Hybrid, Particles, or Pixels">Hybrid</button>
     <button class="btn" id="btn-freeze" disabled>Freeze</button>
     <a class="btn" href="./index.html" style="text-decoration:none">Studio</a>
   </div>
@@ -210,8 +210,9 @@
       <div class="row"><label>medium</label>
         <select id="medium">
           <option value="hybrid" selected>Hybrid (Bloom + Particles)</option>
+          <option value="clean">Clean (interpolated, no effects)</option>
           <option value="particles">Particles (sub-bin peaks)</option>
-          <option value="pixels">Pixels (pure GPU scroll)</option>
+          <option value="pixels">Pixels (hard-edged scroll)</option>
         </select><output></output>
       </div>
       <div class="row"><label>colormap</label><select id="colormap"></select><output></output></div>

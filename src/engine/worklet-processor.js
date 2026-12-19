@@ -1,5 +1,6 @@
 // AudioWorklet processor hosting AdditiveCore. Lives on the audio thread; no dependencies.
-import { AdditiveCore, applySoftKnee } from "./additive-core.js";
+import { AdditiveCore, WtPositionDriver, applySoftKnee } from "./additive-core.js";
+import { normalizePartialRack, isPartialRackIdentity } from "./partial-rack.js";
 
 class AdditiveEngineProcessor extends AudioWorkletProcessor {
   constructor(options) {
@@ -24,14 +25,34 @@ class AdditiveEngineProcessor extends AudioWorkletProcessor {
     this.liveMode = false;
     this.liveLoop = true;
     this.liveSlotIndex = -1; // >= 0 loops/plays only that single slot when playing keyboard
+    this.wtDriver = new WtPositionDriver(o.wtDrive || { mode: "sync" });
+    this.partialRack = normalizePartialRack(o.partialRack || null);
     this.liveState = {
+      u: 0,
       pitch: 1,
       targetPitch: 1,
       glideAlpha: 1,
       env: 0,
       targetEnv: 0,
       envAlpha: 0.005,
+      noteAgeSec: 0,
+      slotFade: false,
       loop: true,
+      rack: this.partialRack,
+      driver: this.wtDriver,
+    };
+    this.transportField = {
+      u: 0,
+      pitch: 1,
+      targetPitch: 1,
+      glideAlpha: 1,
+      env: 1,
+      targetEnv: 1,
+      envAlpha: 1,
+      noteAgeSec: 0,
+      slotFade: false,
+      rack: this.partialRack,
+      driver: this.wtDriver,
     };
     if (o.timeline) this._load(o.timeline);
     this.port.onmessage = (ev) => this._onMessage(ev.data || {});
@@ -48,6 +69,7 @@ class AdditiveEngineProcessor extends AudioWorkletProcessor {
       P: tl.P, C: tl.C, sr: sampleRate, slotDur: tl.slotDur,
       freqs: tl.freqs, gain: this.gain, slotGain: tl.slotGain || null,
       cosPlanes: tl.cosPlanes || null,
+      freqPlanes: tl.freqPlanes || null,
       quadratureMode: tl.quadratureMode || "off",
       speed: tl.speed || 1,
     });
@@ -55,7 +77,19 @@ class AdditiveEngineProcessor extends AudioWorkletProcessor {
     this.total = this.core.totalSamples;
     this.pos = 0;
     this.stretchIdx = 0;
+    this.wtDriver.u = 0;
+    this.wtDriver.rawU = 0;
     this.port.postMessage({ type: "prepared", total: this.total, sampleRate });
+  }
+
+  _syncDriverWindow() {
+    if (!this.core || !this.core.planes.length) return;
+    const S = this.core.planes.length;
+    if (this.liveMode && this.liveSlotIndex >= 0 && this.liveSlotIndex < S) {
+      this.wtDriver.configure({ uStart: this.liveSlotIndex / S, uEnd: (this.liveSlotIndex + 1) / S });
+    } else {
+      this.wtDriver.configure({ uStart: 0, uEnd: 1 });
+    }
   }
 
   _applySpeed(speed) {
@@ -73,7 +107,12 @@ class AdditiveEngineProcessor extends AudioWorkletProcessor {
       case "play":
         this.liveMode = false;
         this.playing = !!m.on;
-        this.port.postMessage({ type: "state", playing: this.playing, pos: this.pos });
+        this._syncDriverWindow();
+        if (this.playing) {
+          this.transportField.noteAgeSec = 0;
+          if (this.core && this.wtDriver.mode !== "sync") this.core.resetLivePhase();
+        }
+        this.port.postMessage({ type: "state", playing: this.playing, pos: this.pos, u: this.wtDriver.u });
         break;
       case "noteOn": {
         if (!this.core || !this.total) break;
@@ -86,22 +125,29 @@ class AdditiveEngineProcessor extends AudioWorkletProcessor {
         this.liveState.loop = this.liveLoop;
         this.liveState.targetPitch = ratio;
         this.liveState.glideAlpha = legato ? this._tauToAlpha(glideMs) : 1;
+        this.liveMode = true;
+        this._syncDriverWindow();
         if (!legato) {
           this.liveState.pitch = ratio;
+          this.liveState.noteAgeSec = 0;
           this.core.resetLivePhase();
-          if (this.liveSlotIndex >= 0 && this.liveSlotIndex < this.core.planes.length) {
-            this.pos = this.liveSlotIndex * this.core.slotLen;
-          } else if (Number.isFinite(Number(m.startPos))) {
-            this.pos = Math.max(0, Math.min(this.total - 1, Math.round(Number(m.startPos))));
-          } else {
-            this.pos = 0;
+          if (this.wtDriver.mode === "sync") {
+            if (this.liveSlotIndex >= 0 && this.liveSlotIndex < this.core.planes.length) {
+              this.pos = this.liveSlotIndex * this.core.slotLen;
+            } else if (Number.isFinite(Number(m.startPos))) {
+              this.pos = Math.max(0, Math.min(this.total - 1, Math.round(Number(m.startPos))));
+            } else {
+              this.pos = 0;
+            }
+            const u0 = this.total > 0 ? this.pos / this.total : 0;
+            this.wtDriver.u = u0;
+            this.wtDriver.rawU = u0;
           }
         }
         this.liveState.targetEnv = 1;
         this.liveState.envAlpha = this._tauToAlpha(attackMs);
-        this.liveMode = true;
         this.playing = true;
-        this.port.postMessage({ type: "state", playing: true, pos: this.pos, liveMode: true, pitchRatio: ratio });
+        this.port.postMessage({ type: "state", playing: true, pos: this.pos, u: this.wtDriver.u, liveMode: true, pitchRatio: ratio });
         break;
       }
       case "noteGlide": {
@@ -121,11 +167,34 @@ class AdditiveEngineProcessor extends AudioWorkletProcessor {
       }
       case "liveSlot": {
         this.liveSlotIndex = Number.isInteger(m.slotIndex) ? m.slotIndex : -1;
+        this._syncDriverWindow();
+        break;
+      }
+      case "wtDrive": {
+        this.wtDriver.configure(m.config || m);
+        if (m.snap) this.wtDriver.setTarget(this.wtDriver.targetU, { snap: true });
+        this.port.postMessage({ type: "wtDrive", drive: this.wtDriver.snapshot() });
+        break;
+      }
+      case "wtTarget": {
+        this.wtDriver.setTarget(m.u, { snap: !!m.snap });
+        break;
+      }
+      case "partialRack": {
+        this.partialRack = normalizePartialRack(m.rack || m);
+        this.liveState.rack = this.partialRack;
+        this.transportField.rack = this.partialRack;
         break;
       }
       case "seek":
         this.pos = Math.max(0, Math.min(this.total, (m.pos | 0)));
-        this.port.postMessage({ type: "tick", pos: this.pos, blocks: this.blocks });
+        if (this.total > 0) {
+          const u = this.pos / this.total;
+          this.wtDriver.u = u;
+          this.wtDriver.rawU = u;
+          if (this.wtDriver.mode === "free") this.wtDriver.targetU = u;
+        }
+        this.port.postMessage({ type: "tick", pos: this.pos, u: this.wtDriver.u, blocks: this.blocks });
         break;
       case "gain":
         this.gain = Number(m.value) || 0;
@@ -165,43 +234,18 @@ class AdditiveEngineProcessor extends AudioWorkletProcessor {
     if (!this.core || !this.playing || this.total === 0) return true;
 
     if (this.liveMode) {
-      const slotLen = this.core.slotLen;
-      let startPos = this.pos;
-      let rangeStart = 0;
-      let rangeEnd = this.total;
-      if (this.liveSlotIndex >= 0 && this.liveSlotIndex < this.core.planes.length) {
-        rangeStart = this.liveSlotIndex * slotLen;
-        rangeEnd = rangeStart + slotLen;
-        if (startPos < rangeStart || startPos >= rangeEnd) startPos = rangeStart;
-      }
-      const rangeLen = Math.max(1, rangeEnd - rangeStart);
-
-      // Render in sub-chunks if wrapping inside a single locked slot
-      let written = 0;
-      while (written < out.length) {
-        const rem = rangeEnd - startPos;
-        const chunk = Math.min(out.length - written, Math.max(1, rem));
-        const view = written === 0 && chunk === out.length ? out : out.subarray(written, written + chunk);
-        this.core.renderLive(view, startPos, chunk, this.liveState);
-        startPos += chunk;
-        written += chunk;
-        if (startPos >= rangeEnd) {
-          if (this.liveLoop) {
-            startPos = rangeStart + ((startPos - rangeStart) % rangeLen);
-          } else {
-            this.liveState.targetEnv = 0;
-            this.liveState.envAlpha = this._tauToAlpha(12);
-            break;
-          }
-        }
-      }
+      this.liveState.rack = this.partialRack;
+      this.liveState.driver = this.wtDriver;
+      this.core.renderField(out, out.length, this.liveState);
       applySoftKnee(out, out.length, this.knee, this.ceiling);
-      this.pos = startPos;
+      this.pos = Math.round(this.wtDriver.u * this.total);
       this.blocks++;
       if ((this.blocks & 3) === 0) {
         this.port.postMessage({
           type: "tick",
           pos: this.pos,
+          u: this.wtDriver.u,
+          wtMode: this.wtDriver.mode,
           blocks: this.blocks,
           pitch: this.liveState.pitch,
           env: this.liveState.env,
@@ -212,7 +256,28 @@ class AdditiveEngineProcessor extends AudioWorkletProcessor {
         this.liveState.env = 0;
         this.playing = false;
         this.liveMode = false;
-        this.port.postMessage({ type: "noteEnded", pos: this.pos });
+        this.port.postMessage({ type: "noteEnded", pos: this.pos, u: this.wtDriver.u });
+      }
+      return true;
+    }
+
+    // Time-agnostic transport mode (`free` / `pingpong` / `lfo`) or active PartialRack
+    const useFieldTransport = this.wtDriver.mode !== "sync" || !isPartialRackIdentity(this.partialRack);
+    if (useFieldTransport) {
+      this.transportField.rack = this.partialRack;
+      this.transportField.driver = this.wtDriver;
+      this.core.renderField(out, out.length, this.transportField);
+      applySoftKnee(out, out.length, this.knee, this.ceiling);
+      this.pos = Math.round(this.wtDriver.u * this.total);
+      this.blocks++;
+      if ((this.blocks & 3) === 0) {
+        this.port.postMessage({
+          type: "tick",
+          pos: this.pos,
+          u: this.wtDriver.u,
+          wtMode: this.wtDriver.mode,
+          blocks: this.blocks,
+        });
       }
       return true;
     }
@@ -242,9 +307,11 @@ class AdditiveEngineProcessor extends AudioWorkletProcessor {
     this.core.render(out, this.pos, out.length);
     applySoftKnee(out, out.length, this.knee, this.ceiling);
     this.pos += out.length;
+    this.wtDriver.u = this.total > 0 ? Math.min(1, this.pos / this.total) : 0;
+    this.wtDriver.rawU = this.wtDriver.u;
     this.blocks++;
     if ((this.blocks & 7) === 0) {
-      this.port.postMessage({ type: "tick", pos: this.pos, blocks: this.blocks });
+      this.port.postMessage({ type: "tick", pos: this.pos, u: this.wtDriver.u, wtMode: "sync", blocks: this.blocks });
     }
     return true;
   }

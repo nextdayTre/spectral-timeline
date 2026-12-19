@@ -1,5 +1,6 @@
 // Engine / level-model tests. Zero dependencies: `node test_engine.mjs`
-import { AdditiveCore, applySoftKnee, renderTimeline, CORE_VERSION } from "./src/engine/additive-core.js";
+import { AdditiveCore, WtPositionDriver, applySoftKnee, renderTimeline, CORE_VERSION } from "./src/engine/additive-core.js";
+import { applyPartialRack, applyPartialRackToHarmonics, normalizePartialRack, isPartialRackIdentity } from "./src/engine/partial-rack.js";
 import { LevelModel, meanColumnEnergy, effectivePartials, CREST_MAX, calibrationGain } from "./src/engine/level.js";
 import { makeTimeline, validateTimeline, timelineDuration, timelineSamples } from "./src/engine/timeline.js";
 import { CHANNEL_PROFILES, PROFILE_IDS, getProfile, gaborBudget } from "./src/engine/profiles.js";
@@ -474,6 +475,129 @@ const tl = makeTimeline({ P, C, slotDur: SLOT, freqs, planes });
   let hiMax = 0;
   for (let i = 0; i < outHi.length; i++) hiMax = Math.max(hiMax, Math.abs(outHi[i]));
   check("live: Nyquist anti-alias guard mutes partials above 0.485*sr", hiMax === 0, `max=${hiMax}`);
+}
+
+// ---------------------------------------------------------------- time-agnostic field core, WtPositionDriver & PartialRack
+{
+  const sr = 48000;
+  const P = 32, C = 8, slotDur = 0.25;
+  const freqs = Float64Array.from({ length: P }, (_, i) => 110 * Math.pow(2, i / 8));
+  // Slot 0 = low row 4 active; Slot 1 = mid row 16 active -> cleanly distinguishable across u in [0..1]
+  const pl0 = new Float32Array(P * C);
+  const pl1 = new Float32Array(P * C);
+  for (let c = 0; c < C; c++) {
+    pl0[4 * C + c] = 1.0;
+    pl1[16 * C + c] = 1.0;
+  }
+  const core = new AdditiveCore({ P, C, sr, slotDur, freqs, gain: 1, fadeMs: 12 });
+  core.setPlanes([pl0, pl1]);
+
+  // 1. Seamless cross-slot interpolation with slotFade:false (midpoint u=0.5 blends slot 0 & slot 1 with zero dip)
+  const colMid = new Float32Array(P);
+  core.sampleFieldColumn(0.5, colMid, null, null, { slotFade: false });
+  check("field: cross-slot midpoint blends slot 0 & slot 1 seamlessly",
+    near(colMid[4], 0.5, 0.08) && near(colMid[16], 0.5, 0.08),
+    `row4=${colMid[4].toFixed(3)} row16=${colMid[16].toFixed(3)}`);
+
+  // 2. Artifact-free infinite freeze at u = 0.125 (stays constant amplitude across 200 ms with no slot seam dips)
+  const nFreeze = 9600;
+  const outFreeze = new Float32Array(nFreeze);
+  core.resetLivePhase();
+  core.renderField(outFreeze, nFreeze, { u: 0.125, pitch: 1, env: 1, slotFade: false });
+  let rmsFirst = 0, rmsLast = 0;
+  for (let i = 0; i < 2400; i++) rmsFirst += outFreeze[i] * outFreeze[i];
+  for (let i = nFreeze - 2400; i < nFreeze; i++) rmsLast += outFreeze[i] * outFreeze[i];
+  rmsFirst = Math.sqrt(rmsFirst / 2400);
+  rmsLast = Math.sqrt(rmsLast / 2400);
+  check("field: frozen u holds steady continuous sine with zero fade dips",
+    near(rmsFirst, Math.SQRT1_2, 0.03) && near(rmsLast, Math.SQRT1_2, 0.03),
+    `rmsStart=${rmsFirst.toFixed(4)} rmsEnd=${rmsLast.toFixed(4)}`);
+
+  // 3. WtPositionDriver: pingpong oscillates smoothly within [0.2, 0.8] and returns back down
+  const drv = new WtPositionDriver({ mode: "pingpong", uStart: 0.2, uEnd: 0.8, rateHz: 2.0, smoothMs: 0 });
+  let minU = 1, maxU = 0;
+  for (let b = 0; b < 375; b++) { // 1.0 s at 128-sample blocks -> 2 full pingpong cycles
+    const u = drv.step(128, sr, 0.5, 1);
+    if (u < minU) minU = u;
+    if (u > maxU) maxU = u;
+  }
+  check("wtDriver: pingpong sweeps [uStart, uEnd] smoothly",
+    minU <= 0.22 && maxU >= 0.78 && minU >= 0.199 && maxU <= 0.801,
+    `range=[${minU.toFixed(3)}, ${maxU.toFixed(3)}]`);
+
+  // 4. WtPositionDriver: "threshold" snaps on big jump while "always" slews smoothly
+  const dAlways = new WtPositionDriver({ mode: "free", u: 0.1, targetU: 0.1, smoothMode: "always", smoothMs: 40 });
+  const dThresh = new WtPositionDriver({ mode: "free", u: 0.1, targetU: 0.1, smoothMode: "threshold", smoothMs: 40, jumpThresh: 0.1 });
+  dAlways.setTarget(0.8);
+  dThresh.setTarget(0.8);
+  const uA = dAlways.step(128, sr);
+  const uT = dThresh.step(128, sr);
+  check("wtDriver: always slews gently while threshold snaps large jumps",
+    uA < 0.25 && near(uT, 0.8, 1e-6),
+    `always=${uA.toFixed(3)} threshold=${uT.toFixed(3)}`);
+
+  // 5. PartialRack: identity check + Brownian tilt + Formant shift + Prism + Blur + Pluck
+  check("rack: default rack is identity", isPartialRackIdentity(normalizePartialRack(null)));
+
+  const ampsIn = new Float32Array(P).fill(0.5);
+  const ampsOut = new Float32Array(P);
+  const freqsOut = new Float32Array(P);
+  const scratch = new Float32Array(2 * P + 1);
+
+  // Brownian tilt (-6 dB/oct) boosts lows relative to highs cleanly
+  applyPartialRack(ampsIn, freqs, ampsOut, freqsOut, normalizePartialRack({ tiltDbPerOct: -6 }), { scratch });
+  check("rack: -6 dB/oct Brownian tilt makes low partials louder than highs",
+    ampsOut[0] > ampsOut[P - 1] * 4,
+    `low=${ampsOut[0].toFixed(3)} high=${ampsOut[P - 1].toFixed(3)}`);
+
+  // Formant shift (+12 semitones moves a peak at row 8 up by 1 octave -> row 16)
+  const peakIn = new Float32Array(P);
+  peakIn[8] = 1.0;
+  applyPartialRack(peakIn, freqs, ampsOut, freqsOut, normalizePartialRack({ formantSemis: 12 }), { scratch });
+  let peakIdx = 0;
+  for (let i = 1; i < P; i++) if (ampsOut[i] > ampsOut[peakIdx]) peakIdx = i;
+  check("rack: +12 semi formant shifts spectral peak up one octave without moving freqs",
+    peakIdx === 16 && near(freqsOut[8], freqs[8], 1e-6),
+    `peakRow 8 -> ${peakIdx}`);
+
+  // Prism (+0.8) keeps fundamental anchored while stretching upper partials
+  applyPartialRack(ampsIn, freqs, ampsOut, freqsOut, normalizePartialRack({ prism: 0.8 }), { scratch });
+  check("rack: prism anchors fundamental and stretches upper partials",
+    near(freqsOut[0], freqs[0], 1e-5) && freqsOut[P - 1] > freqs[P - 1] * 1.4,
+    `f0=${freqsOut[0].toFixed(1)} fTop=${freqs[P - 1].toFixed(0)}->${freqsOut[P - 1].toFixed(0)}`);
+
+  // Blur spreads a single impulse across neighbors while conserving local area
+  applyPartialRack(peakIn, freqs, ampsOut, null, normalizePartialRack({ blur: 0.7 }), { scratch });
+  check("rack: harmonic blur spreads impulse smoothly to neighboring partials",
+    ampsOut[7] > 0.05 && ampsOut[9] > 0.05 && ampsOut[8] < 0.8,
+    `[7..9]=${ampsOut[7].toFixed(3)},${ampsOut[8].toFixed(3)},${ampsOut[9].toFixed(3)}`);
+
+  // Pluck damps upper partials faster than low partials as noteAgeSec grows
+  applyPartialRack(ampsIn, freqs, ampsOut, null, normalizePartialRack({ pluck: 0.8 }), { noteAgeSec: 0.25, scratch });
+  check("rack: pluck damps high partials faster than lows",
+    ampsOut[0] > ampsOut[P - 1] * 3,
+    `low=${ampsOut[0].toFixed(3)} high=${ampsOut[P - 1].toFixed(3)}`);
+
+  // Wavetable harmonic bridge helper shares the same tilt/formant operators
+  const harmMags = new Float32Array(32).fill(0.5);
+  harmMags[0] = 0;
+  const tiltedHarm = applyPartialRackToHarmonics(harmMags, normalizePartialRack({ tiltDbPerOct: -6 }));
+  check("rack: applyPartialRackToHarmonics shapes wavetable FFT bins consistently",
+    tiltedHarm[1] > tiltedHarm[31] * 4,
+    `h1=${tiltedHarm[1].toFixed(3)} h31=${tiltedHarm[31].toFixed(3)}`);
+
+  // FreqDev plane with pitchScale=0 locks to baseFreqs; pitchScale=1 shifts +1 octave when dev=1
+  const devPlane = new Float32Array(P * C).fill(1.0); // max +12 semitones
+  core.setFreqPlanes([devPlane, devPlane], 12);
+  const devCol = new Float32Array(P);
+  core.sampleFieldColumn(0.25, colMid, null, devCol);
+  applyPartialRack(ampsIn, freqs, ampsOut, freqsOut, normalizePartialRack({ pitchScale: 0 }), { freqDev: devCol, maxDevSemis: 12 });
+  const lockedF = freqsOut[4];
+  applyPartialRack(ampsIn, freqs, ampsOut, freqsOut, normalizePartialRack({ pitchScale: 1 }), { freqDev: devCol, maxDevSemis: 12 });
+  const shiftedF = freqsOut[4];
+  check("rack: freq-deviation plane respects pitchScale 0 (locked) vs 1 (+1 oct)",
+    near(lockedF, freqs[4], 1e-4) && near(shiftedF, freqs[4] * 2, 1e-2),
+    `locked=${lockedF.toFixed(1)} shifted=${shiftedF.toFixed(1)}`);
 }
 
 console.log(failures === 0 ? "\nALL ENGINE TESTS PASSED." : `\n${failures} ENGINE TEST(S) FAILED.`);

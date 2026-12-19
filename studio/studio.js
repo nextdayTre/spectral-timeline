@@ -401,6 +401,8 @@ function loadTriadInput(raw, { labelOverride = null, silent = false } = {}) {
   // Map parallel Chime/BitWave lanes, collapse gradient, cavity rails & domain onto Tracklist (SUITE-CAUSALITY §§1-5)
   if (parsed.domain === "waveform" || parsed.domain === "spectrum") {
     tracks.domain = parsed.domain;
+  } else if (parsed.domain === "fourier-plane") {
+    tracks.domain = "spectrum";
   }
   if (parsed.collapse) {
     tracks.collapseWet = parsed.collapse.lambda;
@@ -441,9 +443,14 @@ function loadTriadInput(raw, { labelOverride = null, silent = false } = {}) {
     cavity: parsed.cavity || null,
     dyadic: parsed.dyadic || null,
     pFamily: parsed.pFamily || null,
+    base10Mod: parsed.base10Mod || null,
+    projectionMode: parsed.projectionMode || null,
   };
   $("proj").textContent = labelOverride || parsed.label;
-  $("export-note").textContent = `loaded ${parsed.format} · ${parsed.frames.length} slot(s) · ${(parsed.lanes || []).length} lane(s)`;
+  const b10Note = parsed.base10Mod
+    ? ` · Base10 Mod (${parsed.base10Mod.shellN},${parsed.base10Mod.nextShellN1 || Number(parsed.base10Mod.shellN) + 1})`
+    : "";
+  $("export-note").textContent = `loaded ${parsed.format} · ${parsed.frames.length} slot(s) · ${(parsed.lanes || []).length} lane(s)${b10Note}`;
   if (!silent) scheduleRebuild(0);
   return true;
 }
@@ -2190,10 +2197,13 @@ function updateTransport() {
     mv.style.height = `${Math.max(12, Math.min(100, dbToMeterPct(p.rmsDb))).toFixed(0)}%`;
   }
   if (oscRack && dur > 0) {
-    oscRack.setTimelinePos(pos / dur);
+    const driveMode = state.engine && state.engine.wtDrive ? state.engine.wtDrive.mode : "sync";
+    const frac = driveMode !== "sync" && state.engine ? state.engine.wtPos : (pos / dur);
+    oscRack.setTimelinePos(frac, { driveMode });
     for (let i = 0; i < wtBank.length; i++) {
-      if (oscRack.oscs[i] && oscRack.oscs[i].sync) {
-        wtBank[i].wtPos = oscRack.oscs[i].wtPos;
+      const o = oscRack.oscs[i];
+      if (o && (o.wtMode === "sync" || (driveMode !== "sync" && o.wtMode === "osc"))) {
+        wtBank[i].wtPos = o.wtPos;
       }
     }
     if (wtSynth && wtSynth.isSounding) wtSynth.refreshAll();
@@ -2235,9 +2245,22 @@ function refreshOscRackStacks() {
     slotSpecs.push(averageSlotSpectrum(state.planes[s], rows, cols));
   }
 
+  const hasOsc4Fourier = state.slots.some((s) => s && s.vector && s.vector.osc4);
+
   for (let k = 0; k < stackCount; k++) {
     const cur = slotSpecs[k];
     const prev = k > 0 ? slotSpecs[k - 1] : cur;
+    const slotObj = state.slots[Math.min(state.slots.length - 1, Math.floor((k / Math.max(1, stackCount - 1)) * Math.max(0, state.slots.length - 1)))];
+
+    if (hasOsc4Fourier && slotObj && slotObj.vector && slotObj.vector.osc4) {
+      // BitWave Base-10 Fourier 4-Oscillator Projection: direct 1:1 physical channels (+cos / +sin / -cos / -sin)
+      const o4 = slotObj.vector.osc4;
+      stack1.push(spectrumToWaveSlice(o4.posCos || cur, 48, { quad: "cos", polarity: 1 }));
+      stack2.push(spectrumToWaveSlice(o4.posSin || cur, 48, { quad: "sin", polarity: 1 }));
+      stack3.push(spectrumToWaveSlice(o4.negCos || cur, 48, { quad: "cos", polarity: -1 }));
+      stack4.push(spectrumToWaveSlice(o4.negSin || cur, 48, { quad: "sin", polarity: -1 }));
+      continue;
+    }
 
     // OSC 1: Carrier (+cos)
     const w1 = spectrumToWaveSlice(cur, 48, { quad: "cos", polarity: 1 });
@@ -2249,7 +2272,6 @@ function refreshOscRackStacks() {
     stack2.push(spectrumToWaveSlice(rise, 48, { quad: "sin", polarity: 1 }));
 
     // OSC 3: BitWave / 4-bit quantized stepped wave (or actual imported BitWave nibbles!)
-    const slotObj = state.slots[Math.min(state.slots.length - 1, Math.floor((k / Math.max(1, stackCount - 1)) * Math.max(0, state.slots.length - 1)))];
     if (slotObj && slotObj.vector && typeof slotObj.vector.hex === "string" && slotObj.vector.hex.length >= 4) {
       const hex = slotObj.vector.hex.replace(/^0x/i, "");
       const w3 = new Float32Array(48);
@@ -2276,7 +2298,9 @@ function refreshOscRackStacks() {
   }
 
   const stacks = [stack1, stack2, stack3, stack4];
-  const tags = [`${count}f`, "Δ+", `${tracks.bits}b`, "Ø"];
+  const tags = hasOsc4Fourier
+    ? ["+cos", "+sin", "−cos", "−sin"]
+    : [`${count}f`, "Δ+", `${tracks.bits}b`, "Ø"];
   for (let idx = 0; idx < 4; idx++) {
     if (wtBank[idx] && wtBank[idx].custom) {
       oscRack.setStack(idx, wtBank[idx].frames, `${wtBank[idx].frames.length}f·WT`);
@@ -3820,7 +3844,9 @@ function setupTriadChannel() {
         if (badge) {
           const tag = msg.schema === "chime-triad/1" || msg.type === "bitwave-chime-out"
             ? `Chime ${String(msg.sinHex || msg.hex || "").slice(0, 8)}…`
-            : (msg.name || msg.label || (msg.schema === "stpg-vec/1" ? "stpg-vec/1" : "BitWave feed"));
+            : (msg.base10Mod
+              ? `BitWave Base10 (${msg.base10Mod.shellN},${msg.base10Mod.nextShellN1 || Number(msg.base10Mod.shellN) + 1})`
+              : (msg.name || msg.label || (msg.schema === "stpg-vec/1" ? "stpg-vec/1" : "BitWave feed")));
           badge.textContent = `live triad rx: ${tag}`;
           badge.classList.remove("hidden");
         }
@@ -3992,13 +4018,17 @@ async function boot() {
       onEdit(idx) {
         if (oscEditor) oscEditor.open(idx);
       },
-      onScrub(frac, idx) {
+      onScrub(frac, idx, wtMode) {
         if (wtBank[idx]) {
           wtBank[idx].wtPos = frac;
           if (wtSynth && wtSynth.isSounding) wtSynth.refreshOsc(idx);
         }
         if (state.engine && state.timeline) {
-          state.engine.seek(frac * state.engine.duration);
+          if (wtMode === "free") {
+            state.engine.setWtTarget(frac);
+          } else {
+            state.engine.seek(frac * state.engine.duration);
+          }
           updateTransport();
         }
       },
@@ -4007,6 +4037,7 @@ async function boot() {
           wtBank[idx].muted = st.muted;
           wtBank[idx].solo = st.solo;
           wtBank[idx].sync = st.sync;
+          wtBank[idx].wtMode = st.wtMode;
           wtBank[idx].wtPos = st.wtPos;
           wtBank[idx].level = st.level;
           wtBank[idx].phaseDeg = st.phaseDeg;
@@ -4017,6 +4048,18 @@ async function boot() {
             wtSynth.setBank(wtBank);
             wtSynth.refreshOsc(idx);
           }
+        }
+        // Connect WT POS coordinate-driver mode (SYNC / FREE / OSC) to WorkletEngine's time-agnostic field core
+        if (kind === "sync" && state.engine) {
+          if (st.wtMode === "free") {
+            state.engine.setWtDrive({ mode: "free", targetU: st.wtPos, smoothMode: "always", smoothMs: 28 }, { snap: true });
+          } else if (st.wtMode === "osc") {
+            state.engine.setWtDrive({ mode: "pingpong", rateHz: 0.35, smoothMode: "always", smoothMs: 24 });
+          } else {
+            state.engine.setWtDrive({ mode: "sync" });
+          }
+        } else if (kind === "wtPos" && st.wtMode === "free" && state.engine) {
+          state.engine.setWtTarget(st.wtPos);
         }
         // Connect OSC 1 / 3 / 4 mute/solo intuitively to Track A / B / Z
         if (idx === 0 && (kind === "mute" || kind === "solo")) {

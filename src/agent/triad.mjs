@@ -404,19 +404,56 @@ export function parseTriadInput(input) {
       ? obj.automation.pFamily.map(normalizePFamily)
       : null;
 
+    const base10Mod = obj.base10Mod && typeof obj.base10Mod === "object"
+      ? {
+        mode: obj.base10Mod.mode === "decade" ? "decade" : "seed",
+        modulusDec: typeof obj.base10Mod.modulusDec === "string" ? obj.base10Mod.modulusDec : "",
+        shellN: typeof obj.base10Mod.shellN === "string" ? obj.base10Mod.shellN : String(obj.base10Mod.shellN ?? "0"),
+        nextShellN1: typeof obj.base10Mod.nextShellN1 === "string" ? obj.base10Mod.nextShellN1 : "",
+        tau: Number.isFinite(Number(obj.base10Mod.tau)) ? roundN(Number(obj.base10Mod.tau), 6) : 0,
+        differential: !!obj.base10Mod.differential,
+        rows: Number(obj.base10Mod.rows) > 0 ? Math.round(Number(obj.base10Mod.rows)) : obj.frames.length,
+        cols: Number(obj.base10Mod.cols) > 0 ? Math.round(Number(obj.base10Mod.cols)) : 19,
+        planeMode: obj.base10Mod.planeMode === "algebraic" ? "algebraic" : "harmonic",
+      }
+      : null;
+    const projectionMode = obj.projectionMode === "digit-plane"
+      ? "digit-plane"
+      : (obj.projectionMode === "braille-dots" ? "braille-dots" : "fourier-4osc");
+    const domain = obj.domain === "fourier-plane"
+      ? "fourier-plane"
+      : (obj.domain === "waveform" ? "waveform" : "spectrum");
+
     const frames = obj.frames.map((f, i) => {
       const hex = cleanHex(f.sinHex || f.hex || "");
       const cosHex = cleanHex(f.cosHex || "") || (hex ? quadraturePartnerHex(hex) : "");
       const pf = f.pFamily ? normalizePFamily(f.pFamily) : (autoPFamily && autoPFamily[i] ? autoPFamily[i] : null);
+      const osc4 = f.osc4 && typeof f.osc4 === "object"
+        ? {
+          posCos: Array.isArray(f.osc4.posCos) ? Float32Array.from(f.osc4.posCos, Number) : null,
+          posSin: Array.isArray(f.osc4.posSin) ? Float32Array.from(f.osc4.posSin, Number) : null,
+          negCos: Array.isArray(f.osc4.negCos) ? Float32Array.from(f.osc4.negCos, Number) : null,
+          negSin: Array.isArray(f.osc4.negSin) ? Float32Array.from(f.osc4.negSin, Number) : null,
+        }
+        : null;
       return {
         label: String(f.label || `reg_${String(i).padStart(3, "0")}`),
         t: Number.isFinite(Number(f.t)) ? Number(f.t) : undefined,
         hex,
         sinHex: hex,
         cosHex,
+        shellN: f.shellN !== undefined ? String(f.shellN) : undefined,
         rms: Number.isFinite(Number(f.rms)) ? Number(f.rms) : undefined,
         cos: Array.isArray(f.cos) ? Float32Array.from(f.cos, Number) : null,
         sin: Array.isArray(f.sin) ? Float32Array.from(f.sin, Number) : null,
+        deltaCos: Array.isArray(f.deltaCos) ? Float32Array.from(f.deltaCos, Number) : null,
+        deltaSin: Array.isArray(f.deltaSin) ? Float32Array.from(f.deltaSin, Number) : null,
+        osc4,
+        digitRow: typeof f.digitRow === "string" ? f.digitRow : undefined,
+        brailleRow: typeof f.brailleRow === "string" ? f.brailleRow : undefined,
+        domain,
+        projectionMode,
+        base10Mod,
         pFamily: pf,
       };
     });
@@ -434,7 +471,9 @@ export function parseTriadInput(input) {
       label: String(obj.label || (obj.kind === "fourier-tuning-fork" ? "Chime Fourier Tuning Fork" : `stpg-vec (${frames.length} slots)`)),
       profile: typeof obj.profile === "string" ? obj.profile : undefined,
       freqAxis: obj.freqAxis === "linear" || obj.freqAxis === "log" ? obj.freqAxis : "linear",
-      domain: obj.domain === "waveform" ? "waveform" : "spectrum",
+      domain,
+      projectionMode,
+      base10Mod,
       slotDur: Number(obj.slotDur) > 0 ? Number(obj.slotDur) : undefined,
       rows: Number(obj.rows) > 0 ? Math.round(Number(obj.rows)) : undefined,
       widthBits,
@@ -604,8 +643,121 @@ export function triadFrameToPlanes(frame, P, C, { pilots = false } = {}) {
 
   const hasSinArr = !!(frame && frame.sin && frame.sin.length > 0);
   const hasCosArr = !!(frame && frame.cos && frame.cos.length > 0);
+  const isFourierPlane = !!(frame && (frame.domain === "fourier-plane" || frame.osc4));
 
-  if (hasSinArr || hasCosArr) {
+  if (isFourierPlane && frame.projectionMode === "braille-dots" && (typeof frame.digitRow === "string" || typeof frame.brailleRow === "string")) {
+    // Fixed-Phase Sparse Braille Dot-Matrix Projection (dots 1,2,4,5 at locked Hangman/Braille X-slots)
+    const BRAILLE_MASKS = [0b1110, 0b0001, 0b0011, 0b0101, 0b1101, 0b1001, 0b0111, 0b1111, 0b1011, 0b0110];
+    const BRAILLE_REV = { "\u281A": 0, "\u2801": 1, "\u2803": 2, "\u2809": 3, "\u2819": 4, "\u2811": 5, "\u280B": 6, "\u281B": 7, "\u2813": 8, "\u280A": 9 };
+    const slotDigits = [];
+    if (typeof frame.digitRow === "string" && frame.digitRow.length > 0) {
+      for (let i = 0; i < frame.digitRow.length; i++) {
+        const d = frame.digitRow.charCodeAt(i) - 48;
+        if (d >= 0 && d <= 9) slotDigits.push(d);
+      }
+    } else if (typeof frame.brailleRow === "string") {
+      for (const ch of frame.brailleRow) {
+        if (BRAILLE_REV[ch] !== undefined) slotDigits.push(BRAILLE_REV[ch]);
+      }
+    }
+    const L = Math.max(1, slotDigits.length);
+    // Two sparse vertical bands inside the central harmonic ribbon (upper dot row 1/4, lower dot row 2/5)
+    const rTop = Math.round(P * 0.56);
+    const rBot = Math.round(P * 0.44);
+    const rad = Math.max(1, Math.round(P / 72));
+    for (let c = 0; c < C; c++) {
+      const slotPos = (c / Math.max(1, C)) * L;
+      const s = Math.min(L - 1, Math.floor(slotPos));
+      const localX = slotPos - s; // [0, 1) inside fixed-phase Braille cell
+      // Sparse intra-cell columns: left dots [0.12..0.40], right dots [0.52..0.80], guard gap [0.80..1.0)
+      const isLeft = localX >= 0.12 && localX <= 0.42;
+      const isRight = localX >= 0.52 && localX <= 0.82;
+      if (!isLeft && !isRight) continue;
+      const d = slotDigits[s] ?? 0;
+      const maskS = BRAILLE_MASKS[d];
+      const maskC = BRAILLE_MASKS[9 - d];
+      const hitTopS = isLeft ? !!(maskS & 0b0001) : !!(maskS & 0b0100);
+      const hitBotS = isLeft ? !!(maskS & 0b0010) : !!(maskS & 0b1000);
+      const hitTopC = isLeft ? !!(maskC & 0b0001) : !!(maskC & 0b0100);
+      const hitBotC = isLeft ? !!(maskC & 0b0010) : !!(maskC & 0b1000);
+      for (let dr = -rad; dr <= rad; dr++) {
+        const w = Math.exp(-0.5 * (dr / Math.max(0.6, rad * 0.65)) ** 2);
+        const rt = rTop + dr;
+        const rb = rBot + dr;
+        if (rt >= 0 && rt < P) {
+          if (hitTopS) sinPlane[rt * C + c] = Math.max(sinPlane[rt * C + c], w);
+          if (hitTopC) cosPlane[rt * C + c] = Math.max(cosPlane[rt * C + c], w * 0.85);
+        }
+        if (rb >= 0 && rb < P) {
+          if (hitBotS) sinPlane[rb * C + c] = Math.max(sinPlane[rb * C + c], w);
+          if (hitBotC) cosPlane[rb * C + c] = Math.max(cosPlane[rb * C + c], w * 0.85);
+        }
+      }
+    }
+  } else if (isFourierPlane && frame.projectionMode === "digit-plane" && typeof frame.digitRow === "string" && frame.digitRow.length > 0) {
+    // Base-10 Digit-Plane projection: 0..9 -> sinPlane and exact 9's complement (9 - d) -> cosPlane
+    const digits = frame.digitRow;
+    const D = digits.length;
+    const pad = Math.max(4, Math.round(P * 0.08));
+    const span = Math.max(8, P - 2 * pad);
+    const band = Math.max(1, Math.round(P / 72));
+    for (let c = 0; c < C; c++) {
+      const idx = Math.min(D - 1, Math.floor((c / Math.max(1, C)) * D));
+      const d = Math.max(0, Math.min(9, digits.charCodeAt(idx) - 48));
+      const normS = d / 9;
+      const normC = (9 - d) / 9;
+      const rowS = pad + Math.round(normS * (span - 1));
+      const rowC = pad + Math.round(normC * (span - 1));
+      for (let dr = -band; dr <= band; dr++) {
+        const w = Math.exp(-0.5 * (dr / Math.max(0.6, band * 0.7)) ** 2);
+        const rs = rowS + dr;
+        if (rs >= 0 && rs < P) sinPlane[rs * C + c] = Math.max(sinPlane[rs * C + c], w * (0.35 + 0.65 * normS));
+        const rc = rowC + dr;
+        if (rc >= 0 && rc < P) cosPlane[rc * C + c] = Math.max(cosPlane[rc * C + c], w * (0.35 + 0.65 * normC));
+      }
+    }
+  } else if (isFourierPlane && (hasSinArr || hasCosArr || frame.osc4)) {
+    // 4-Oscillator Fourier Sine/Cosine Rectangular Plane projection with Base10 Mod (N, N+1) harmonic rail
+    const cosArr = hasCosArr ? frame.cos : null;
+    const sinArr = hasSinArr ? frame.sin : null;
+    const K = Math.max(cosArr ? cosArr.length : 0, sinArr ? sinArr.length : 0, 1);
+    let shellMod = 0;
+    try {
+      const nBig = BigInt(frame.shellN ?? (frame.base10Mod && frame.base10Mod.shellN) ?? "0");
+      shellMod = Number(((nBig % 8n) + 8n) % 8n);
+    } catch (_) {
+      shellMod = 0;
+    }
+    // Base10 Mod shell N shifts the harmonic comb smoothly across the P-row spectrum without clipping
+    const baseRow = Math.round((shellMod / 12) * P * 0.45);
+    const usableSpan = Math.max(8, P - baseRow - 4);
+    const sigma = Math.max(0.75, P / 128);
+    const halfBand = Math.max(1, Math.ceil(sigma * 2.2));
+
+    for (let k = 0; k < K; k++) {
+      let vc = cosArr && k < cosArr.length ? clamp(Number(cosArr[k]) || 0, -1, 1) : 0;
+      let vs = sinArr && k < sinArr.length ? clamp(Number(sinArr[k]) || 0, -1, 1) : 0;
+      if (Math.abs(vc) < 1e-4 && Math.abs(vs) < 1e-4) continue;
+      if (iqMat) {
+        const rot = applyPFamilyRotation(vc, vs, iqMat);
+        vc = clamp(rot.cos, -1, 1);
+        vs = clamp(rot.sin, -1, 1);
+      }
+      const centerRow = baseRow + Math.round((k / Math.max(1, K - 1)) * (usableSpan - 1));
+      for (let dr = -halfBand; dr <= halfBand; dr++) {
+        const r = centerRow + dr;
+        if (r < 0 || r >= P) continue;
+        const w = Math.exp(-0.5 * (dr / sigma) ** 2);
+        const off = r * C;
+        for (let c = 0; c < C; c++) {
+          // Subtle standing-wave envelope along column c reflecting harmonic order k
+          const env = k === 0 ? 1 : (0.72 + 0.28 * Math.cos((2 * Math.PI * (k * c)) / Math.max(1, C)));
+          cosPlane[off + c] = clamp(cosPlane[off + c] + vc * w * env, -1, 1);
+          sinPlane[off + c] = clamp(sinPlane[off + c] + vs * w * env, -1, 1);
+        }
+      }
+    }
+  } else if (hasSinArr || hasCosArr) {
     // Explicit harmonic vector frame (stpg-vec/1 or Chime fourierTuningFork)
     const nS = hasSinArr ? frame.sin.length : 0;
     const nC = hasCosArr ? frame.cos.length : 0;
