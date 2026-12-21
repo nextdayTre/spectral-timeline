@@ -1,7 +1,7 @@
 # Suite Causality — *The Infinite Compassion* (Ramanujan Chime ⇌ BitWave ⇌ AllWave)
 
 **Plain-English Relational Map, Bidirectional $z = 0$ Portal, Free-Compute Identities & GUI Design Filter**
-*Companion to [`docs/FOURIER-SPEC.md`](./FOURIER-SPEC.md), [`docs/AGENT-INTERFACE.md`](./AGENT-INTERFACE.md), `Ramanujan Sphere/docs/VESSEL-CALCULUS.md`, `Ramanujan Sphere/docs/TRIAD-COMPRESSION-BRIDGE.md`, and `BitWave/docs/BITWAVE-ECOSYSTEM-MAP.md`.*
+*Companion to [`docs/FOURIER-SPEC.md`](./FOURIER-SPEC.md), [`docs/SPECTRAL-BRAILLE-MONAD.md`](./SPECTRAL-BRAILLE-MONAD.md), [`docs/AGENT-INTERFACE.md`](./AGENT-INTERFACE.md), `Ramanujan Sphere/docs/VESSEL-CALCULUS.md`, `Ramanujan Sphere/docs/TRIAD-COMPRESSION-BRIDGE.md`, and `BitWave/docs/BITWAVE-ECOSYSTEM-MAP.md`.*
 
 > **Purpose & System Title (*The Infinite Compassion*):** Keep all three tools mathematically honest while describing how they actually behave from the **sound-designer / DAW seat**. The unified system and eventual publication are titled ***The Infinite Compassion*** — pairing italicized mathematical/musical **$\infty$** with ***Compass-ion*** (directional $\mathbb{Z}_4$ compass polarity and a **bidirectional, free-compute amorphic waveform model** rather than one-way "compression"). Designed to be shared directly across sessions in the **Chime**, **BitWave**, and **AllWave** repositories so every UI control and bridge parameter has a clear, shared causal reason to exist.
 
@@ -30,7 +30,7 @@ In BitWave, registers are physically called **Frames** and the stacked display i
 
 ---
 
-## 2. Four Core Causal Levers (Free Compute & Geometry)
+## 2. Five Core Causal Levers (Free Compute, Geometry & Qualitative Play)
 
 ### 2.1 Collapse ($\lambda$) & Attraction ($\kappa$) as `0%–100%` Wet/Dry Gradients
 In the Chime, **Collapse ($\lambda$)** and **Attraction ($\kappa$)** are both time-dependent *and* proportional `0%–100%` wet/dry controls—not just binary endpoints:
@@ -74,6 +74,29 @@ Two visual elements from the Chime's `1 • Scopes` dock translate directly into
 - **Quadrature Blue Chords (sign-flips & sums, zero trig / zero FFT):**
   - From any complex/quadrature pair $(x, y)$, sign inversions and additions yield pure **Cosine / Mid (`P + P̄ = 2x`)**, pure **Sine / Side (`P − P̄ = 2iy`)**, antipodal inverse (`−P`), and **Polarity-Inversion Null Tests (`A + (−B)`)**.
   - On AllWave's dBFS STFT bench, `A + (−B)` directly visualizes *only* the exact spectral/sample difference between two tracks, two bit depths, dry vs. collapsed (`A − K`), or original WAV vs. compressed/air-gap playback.
+
+### 2.5 Time-Agnostic Image Plane (`WT POS = u(t)`) & Coupled-Gain Articulation (*The Railroad Coupling Bar*)
+
+> **Epistemic / Perceptual Compass:** Mathematical expressions and visual planes are one lens on physical reality, never the sole vector of truth or possibility. In music and sound, symbols are *qualitative*: a spectrogram's geometric crispness is a compassionate reminder of how hard-edged visual definitions can feel, whereas listening asks for continuity, warmth, and motion that responds to the hand.
+
+Two architectural principles ground AllWave's shift from a fixed-clock spectrogram player into a tactile, unified instrument:
+
+1. **The Time-Agnostic Image Plane (Harmor / Gol × Serum `WT POS` Unification):**
+   - Conventional image-to-audio engines glue horizontal pixel columns to an STFT hop clock, so freezing, scrubbing, or slowing down fights window-smear and phase-coherence artifacts.
+   - Following Didier Dambrin (Gol)'s Harmor insight—and unifying it directly with AllWave's 4-oscillator wavetable rack—a multi-slot image plane (`planes[0..S-1]`) and a wavetable stack (`frames[0..N-1]`) are the **same 2D scalar field $A(u, y)$ indexed by a dimensionless coordinate $u \in [0, 1]$ (`WT POS`)**, while the continuous-phase `uint32` sine bank runs free:
+     - **`SYNC`:** $u(t)$ advances linearly with the timeline clock (classic bit-exact AllWave playback & L2 export).
+     - **`FREE`:** $u(t)$ holds or scrubs directly from the `WT POS` knob / 3D stack drag—giving infinite, artifact-free spectral freeze with zero slot-seam fades and optional Gol-style `always` (smooth slew) vs. `threshold` (crisp jump-crossing) smoothing.
+     - **`OSC`:** An audio-thread driver (`WtPositionDriver`) smoothly oscillates $u(t)$ (`pingpong` / `lfo`) across frames, seamlessly aligned to the current slice on engagement.
+   - Because synthesis stays pure additive prior to summation, a lightweight block-rate **Pre-Summation Partial Rack** (`src/engine/partial-rack.js`: Brownian/pink spectral `tilt`, pitch-independent `formant` shift, inharmonic `prism`, vertical `blur`, frequency-weighted `pluck`, and optional `freqPlanes` `pitchScale`) reshapes timbre qualitatively before oscillators ever sum—applicable identically to both the 512-partial image plane and wavetable FFT bins.
+
+2. **Amplitude as Visual Identity vs. Motion as Time-Bound Resolution (*The Railroad Coupling Bar*):**
+   - Once time is a malleable modulator $u(t)$ rather than a fixed constant, two distinct physical roles separate cleanly:
+     - **Amplitude (stillness / form)** is the **visual identity**—the harmonic body and luminance of a slice, valid even at $du/dt = 0$.
+     - **Motion ($|du/dt|$)** is **time-bound resolution**—how sharply animation, edges, and transitions articulate in time.
+   - AllWave's 4 full-range Klein voices (`OSC 1 +cos Sustain`, `OSC 2 +sin Grain`, `OSC 3 I/Q Overlap`, `OSC 4 −cos Brake`) are **quartered at 90° (`0° / 90° / 180° / 270°`)**—mechanically identical to a steam locomotive's quartered driving wheels linked by a **coupling rod**:
+     - Rather than four disconnected static gain faders (e.g., all parked at `−1.4 dB` regardless of whether an image is frozen or flying at `2×`), the 4 oscillator gains form a **coupled constant-energy system** ($\sum_i w_i^2 = 1$, matching Parseval energy conservation and $\cos^2 + \sin^2 = 1$).
+     - Raising one voice's bias gently pulls the others back so overall loudness and visual identity stay anchored without hitting the limiter.
+     - Instantaneous traversal velocity $|du/dt|$ acts as the piston on the coupling bar: stillness ($du/dt = 0$ in `FREE` mode) settles weight onto **OSC 1 Sustain**; gentle `OSC` breathing glides between **Sustain** and **OSC 3 Overlap**; rapid motion or jumps kick energy into **OSC 2 Grain** (leading edge) and **OSC 4 Brake** (trailing edge)—making the 4 `LEVEL` arcs live indicators of energy transfer across the coupled instrument. *(Planned Studio build target uniting `studio/index.html`'s 4-osc rack with `adaptive-adsr.js`'s 4-voice physics.)*
 
 ---
 
@@ -146,8 +169,10 @@ To keep AllWave visually calm and modular—matching BitWave's compact card disc
   - `Model | STFT | Flipbook / Δ` stage modes, inline `PCM ⇌ Spec` blend (`0–100%`), continuous X/Y zoom down to `spp < 1` sample dots, even measure gridlines (`M1, M2…`), right-hand Hz ruler + active LUT colorbar, hover telemetry (`time · #sample · Hz · dBFS`), and closed-by-default **Spectrogram & STFT Settings** modal (12 periodic windows, 9 palettes, absolute dBFS floor/ceiling/gate, frequency reassignment).
 - **Slice B — Fundamental Tracklist, Analytical Lenses, Live Adaptive Synth & Unified GUI *(Implemented)*:**
   - **Two-View Nota-Style DAW ⇄ Fullscreen Optical Bench (`studio/index.html`):** Vinyl-label timecode/bar/rate placard (`00:00.000 | BAR | 48 kHz · cols/s`), collapsible left Source Browser, Overview Minimap with zoom bracket, expandable `Master Bench` (`Tab` / `Pop Out ↗` with **Marquee Time × Hz Measure** tool), violet `Image / Album` horizontal clip lane, parallel `Track A / Track B / Derived Bus Z` waveform lanes (`Mute`, `Solo`, `Ø Polarity`, `Cavity ±r` lossless split, `4b–32f` quantization, $\kappa$/$\lambda$ collapse), and live `BroadcastChannel('bitwave-feed')` triad bridge.
-  - **Shared 4-Oscillator 3D Isometric Wavetable Rack (`studio/osc-rack.js`):** Pure 2D-canvas Serum 2 × BitWave wireframe stacks (`OSC 1 +cos Sustain`, `OSC 2 +sin Grain`, `OSC 3 I/Q Overlap`, `OSC 4 −cos Brake`) with mini ADSR silhouettes and 3 rotary arc knobs (`WT POS [SYNC]`, `LEVEL`, `PHASE`) shared across both Studio and Live Synth.
+  - **Shared 4-Oscillator 3D Isometric Wavetable Rack (`studio/osc-rack.js`):** Pure 2D-canvas Serum 2 × BitWave wireframe stacks (`OSC 1 +cos Sustain`, `OSC 2 +sin Grain`, `OSC 3 I/Q Overlap`, `OSC 4 −cos Brake`) with mini ADSR silhouettes and 3 rotary arc knobs (`WT POS [SYNC / FREE / OSC]`, `LEVEL`, `PHASE`) shared across both Studio and Live Synth, wired to `AdditiveCore.renderField()`, `WtPositionDriver`, and `src/engine/partial-rack.js` (§2.5).
   - **Slide-Over `EXPORT & ARC PAYLOAD` Drawer + Pre-Flight Mastering (`src/engine/mastering.js`):** Keeps the main workspace calm while housing the live 512×512 L2 cover, **MP3 Codec Preview (`96k–320k`, sample-aligned `Solo Artifacts` on STFT)**, **Cover JPEG Stress Check (`Q40/Q65/Q85` + 8× diff + L2 CRC16 verify)**, and **Dither & Bits (`TPDF / Rect`, `Visual > fMax` noise shaping with `−18.7 dB` in-band reduction, `DC Blk`, and 24-LED `Bit Meter`)**.
   - **Unified *Infinite Compassion* Triad Shell (`studio/suite-shell.css` & `suite-nav.js`):** Quiet `Chime · BitWave · ● AllWave` pill + 5-surface switcher (`Studio · Synth · Mic · Source · Poll`) across all five pages (`index.html`, `synth.html`, `live.html`, `source.html`, `consensus.html`), plus fixed real post-synthesis STFT waterfall, `V4` causal bridge ribbon, and Mirror/Camera-Flip controls on `synth.html`.
-- **Slice C — Persistent Albums, Drop-to-Expand & Pre-Synthesis Mutators *(Next Iterative Pass)*:**
+- **Slice C — Coupled-Gain Articulation, Partial Rack UI, Persistent Albums & Drop-to-Expand *(Next Iterative Pass)*:**
+  - **Railroad Coupling-Bar Gain System (§2.5):** Constant-energy coupled 4-oscillator gain rail driven by `WT POS` velocity $|du/dt|$ + per-oscillator bias trims, linking Studio's 4-osc `LEVEL` arcs directly to Klein $V_4$ Sustain / Grain / Overlap / Brake articulation.
+  - Compact Studio controls for `src/engine/partial-rack.js` (`Tilt`, `Formant`, `Prism`, `Blur`, `Pluck`, `Pitch Scale`) + `#stpg=` persistence.
   - `IndexedDB` persistence + chunked delivery for large photo-album-to-audio collections, drag-reorder clips, cartridge `.mp3` drop-to-expand in Studio, and selective promotion of `salvage/mutators.js`.

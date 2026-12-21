@@ -131,6 +131,10 @@
           <span class="sni-dot green"></span>
           <span>Text Card / Paste (Ctrl+V)</span>
         </button>
+        <button id="btn-screen-tape" type="button" class="src-nav-item" title="Record screen states into wavetable frames (static screen = 1 frame; monitor changes record new frames)">
+          <span class="sni-dot cyan" id="screen-tape-dot"></span>
+          <span id="screen-tape-lbl">Record Screen States</span>
+        </button>
         <a href="./synth.html" class="src-nav-item live-item" title="Open Live Webcam / Screen Adaptive-ADSR Synth">
           <span class="sni-dot cyan"></span>
           <span>Live Capture: Webcam / Screen</span>
@@ -236,10 +240,10 @@
               </div>
               <button id="btn-flip-loop" type="button" class="chip-toggle on" aria-pressed="true" title="Loop video playback continuously">Loop</button>
             </div>
-            <label class="blend-ctl" id="blend-ctl" title="Crossfade between PCM waveform (0%) and Spectrogram (100%)">
-              <span class="blend-lbl mono">PCM</span>
-              <input id="inp-blend" type="range" min="0" max="100" step="1" value="100" aria-label="PCM to Spectrogram blend">
-              <span class="blend-lbl mono">Spec</span>
+            <label class="blend-ctl" id="blend-ctl" title="RX11 A/B Slider: blend PCM <-> Spectrogram (Model/STFT) or Visual Screen <-> Sin/Cos (Video / Flip)">
+              <span class="blend-lbl mono" id="blend-lbl-a">PCM</span>
+              <input id="inp-blend" type="range" min="0" max="100" step="1" value="100" aria-label="A/B Visual or PCM to Spectral blend">
+              <span class="blend-lbl mono" id="blend-lbl-b">Spec</span>
             </label>
             <button id="btn-grid" type="button" class="chip-toggle on" aria-pressed="true" title="Toggle measure gridlines and Hz/time rulers">Grid</button>
             <button id="btn-tracks" type="button" class="chip-toggle on" aria-pressed="true" title="Show or hide signal track lanes">Tracks</button>

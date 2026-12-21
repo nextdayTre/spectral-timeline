@@ -25,6 +25,7 @@ import { createOscRack, spectrumToWaveSlice, DEFAULT_OSC_SPECS } from "./osc-rac
 import { createOscEditor } from "./osc-editor.js";
 import { createDefaultBank, resampleFrame, framesToTimelineRGBA, FRAME_SIZE } from "../src/engine/wavetable.js";
 import { WavetableBankSynth } from "../src/engine/wavetable-synth.js";
+import { rgbaToLuma, ScreenStateRecorder } from "../src/engine/live-video.js";
 import { createKeyboardBench, renderTextCardRGBA } from "./keyboard-bench.js";
 import { initPwa } from "./pwa.js";
 import {
@@ -938,7 +939,35 @@ function renderFlipbookStage() {
 
   if (drawCanvas) {
     hctx.imageSmoothingEnabled = true;
-    hctx.drawImage(drawCanvas, dx, dy, dw, dh);
+    const s = !isPreamble ? state.slots[idx] : null;
+    const doVisualBlend = !isPreamble && s && s.rgba && flip.mode !== "orig" && bench.blend < 100;
+    if (doVisualBlend) {
+      // RX11-style A/B Slider on Video / Flip: 0% = Visual Display (Orig), 100% = Sin/Cos Decomposition
+      if (!renderFlipbookStage._origCv) {
+        renderFlipbookStage._origCv = document.createElement("canvas");
+        renderFlipbookStage._origCtx = renderFlipbookStage._origCv.getContext("2d");
+      }
+      const ocv = renderFlipbookStage._origCv;
+      const octx = renderFlipbookStage._origCtx;
+      if (ocv.width !== s.w || ocv.height !== s.h) {
+        ocv.width = s.w;
+        ocv.height = s.h;
+      }
+      octx.putImageData(new ImageData(new Uint8ClampedArray(s.rgba), s.w, s.h), 0, 0);
+      hctx.drawImage(ocv, dx, dy, dw, dh);
+      const specAlpha = bench.blend / 100;
+      if (specAlpha > 0.004) {
+        hctx.save();
+        hctx.globalAlpha = specAlpha;
+        hctx.drawImage(drawCanvas, dx, dy, dw, dh);
+        hctx.restore();
+      }
+      caption = bench.blend === 0
+        ? `VISUAL · FRAME ${pad2(idx + 1)}/${state.slots.length} · ${s.name || "screen"}`
+        : `VISUAL ⇄ SIN/COS ${bench.blend}% · FRAME ${pad2(idx + 1)}/${state.slots.length}`;
+    } else {
+      hctx.drawImage(drawCanvas, dx, dy, dw, dh);
+    }
   }
 
   // Subtle polarity-aware frame border (+POS emerald / -NEG cyan)
@@ -2607,9 +2636,15 @@ function setStageViewMode(mode) {
     $("tab-live").classList.toggle("on", mode === "live");
     $("tab-live").setAttribute("aria-selected", String(mode === "live"));
   }
-  const hideBenchCtls = mode === "flipbook" || mode === "live";
-  $("blend-ctl").classList.toggle("hidden", hideBenchCtls);
-  $("btn-grid").classList.toggle("hidden", hideBenchCtls);
+  const hideGrid = mode === "flipbook" || mode === "live";
+  $("blend-ctl").classList.toggle("hidden", mode === "live");
+  const lblA = $("blend-lbl-a");
+  const lblB = $("blend-lbl-b");
+  if (lblA && lblB) {
+    lblA.textContent = mode === "flipbook" ? "Visual" : "PCM";
+    lblB.textContent = mode === "flipbook" ? "Sin/Cos" : "Spec";
+  }
+  $("btn-grid").classList.toggle("hidden", hideGrid);
   $("btn-spec-settings").classList.toggle("hidden", false);
   if ($("flip-ctls")) $("flip-ctls").classList.toggle("hidden", mode !== "flipbook");
   if (state.engine) state.engine.setLoop(mode === "flipbook" && flip.loop);
@@ -2889,13 +2924,153 @@ function bind() {
   $("tab-flip").onclick = () => setStageViewMode("flipbook");
   if ($("tab-live")) $("tab-live").onclick = () => setStageViewMode("live");
 
-  // RX11 PCM <-> Spectrogram blend slider
+  // RX11 A/B blend slider (PCM <-> Spec in Model/STFT; Visual <-> Sin/Cos in Video / Flip)
   $("inp-blend").oninput = () => {
     bench.blend = Math.max(0, Math.min(100, parseInt($("inp-blend").value, 10) || 0));
+    if (state.stageView === "flipbook") {
+      renderFlipbookStage();
+      return;
+    }
     if (bench.blend < 100 && (state.pcmDirty || !state.pcm)) {
       schedulePcmAnalysis(10);
     }
   };
+
+  // Screen-State Tape Recorder (static screen = 1 frame; monitor changes append new wavetable frames)
+  const screenTape = {
+    active: false,
+    stream: null,
+    video: null,
+    timer: 0,
+    recorder: new ScreenStateRecorder({ maxFrames: 64 }),
+    thumbCv: document.createElement("canvas"),
+    capCv: document.createElement("canvas"),
+    thumbLuma: new Float32Array(64 * 36),
+  };
+  screenTape.thumbCv.width = 64;
+  screenTape.thumbCv.height = 36;
+  const screenThumbCtx = screenTape.thumbCv.getContext("2d", { willReadFrequently: true, alpha: false });
+  const screenCapCtx = screenTape.capCv.getContext("2d", { willReadFrequently: true, alpha: false });
+
+  function updateScreenTapeBtn() {
+    const btn = $("btn-screen-tape");
+    const lbl = $("screen-tape-lbl");
+    const dot = $("screen-tape-dot");
+    if (!btn || !lbl) return;
+    btn.classList.toggle("on", screenTape.active);
+    if (dot) {
+      dot.className = screenTape.active ? "sni-dot green" : "sni-dot cyan";
+    }
+    lbl.textContent = screenTape.active
+      ? `Stop Screen Tape (${screenTape.recorder.count}f)`
+      : "Record Screen States";
+  }
+
+  function stopScreenTape() {
+    if (screenTape.timer) {
+      clearInterval(screenTape.timer);
+      screenTape.timer = 0;
+    }
+    if (screenTape.stream) {
+      for (const tr of screenTape.stream.getTracks()) {
+        try { tr.stop(); } catch (_) {}
+      }
+      screenTape.stream = null;
+    }
+    if (screenTape.video) {
+      try { screenTape.video.srcObject = null; } catch (_) {}
+      screenTape.video = null;
+    }
+    screenTape.active = false;
+    updateScreenTapeBtn();
+  }
+
+  function commitScreenFrame(ev) {
+    const v = screenTape.video;
+    if (!v || v.readyState < 2 || !v.videoWidth || !v.videoHeight) return;
+    const maxW = 640;
+    const scale = Math.min(1, maxW / v.videoWidth);
+    const w = Math.max(32, Math.round(v.videoWidth * scale));
+    const h = Math.max(24, Math.round(v.videoHeight * scale));
+    if (screenTape.capCv.width !== w || screenTape.capCv.height !== h) {
+      screenTape.capCv.width = w;
+      screenTape.capCv.height = h;
+    }
+    screenCapCtx.drawImage(v, 0, 0, w, h);
+    const rgba = new Uint8ClampedArray(screenCapCtx.getImageData(0, 0, w, h).data);
+
+    const isFirst = ev.frameIndex === 0;
+    if (isFirst && state.sourceKind === "demo") {
+      state.slots = [];
+    }
+    const frameNum = String(state.slots.length + 1).padStart(2, "0");
+    addSlotFromRGBA(`screen_${frameNum}.png`, rgba, w, h);
+    state.selected = state.slots.length - 1;
+    state.sourceKind = "files";
+    state.triadMeta = null;
+
+    if (isFirst) {
+      // Keep full-band fidelity (no 9.6 kHz cap) & show Visual <-> Sin/Cos A/B stage immediately
+      if (state.fMaxHz < 12000) state.fMaxHz = 18000;
+      if (state.fMinHz > 200) state.fMinHz = 40;
+      bench.blend = 50;
+      $("inp-blend").value = "50";
+      setStageViewMode("flipbook");
+      syncControlsFromState();
+    }
+    $("proj").textContent = `screen_tape · ${state.slots.length} state${state.slots.length === 1 ? "" : "s"}`;
+    updateScreenTapeBtn();
+    scheduleRebuild(40);
+  }
+
+  async function toggleScreenTape() {
+    if (screenTape.active) {
+      stopScreenTape();
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+      $("export-note").textContent = "Screen capture unavailable in this browser";
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 15, max: 30 } },
+        audio: false,
+      });
+      const v = document.createElement("video");
+      v.muted = true;
+      v.playsInline = true;
+      v.srcObject = stream;
+      await v.play();
+
+      screenTape.stream = stream;
+      screenTape.video = v;
+      screenTape.recorder.reset();
+      screenTape.active = true;
+      updateScreenTapeBtn();
+
+      const track = stream.getVideoTracks()[0];
+      if (track) track.addEventListener("ended", stopScreenTape);
+
+      const poll = () => {
+        if (!screenTape.active || !screenTape.video || screenTape.video.readyState < 2) return;
+        screenThumbCtx.drawImage(screenTape.video, 0, 0, 64, 36);
+        const data = screenThumbCtx.getImageData(0, 0, 64, 36).data;
+        rgbaToLuma(data, 64, 36, screenTape.thumbLuma);
+        const ev = screenTape.recorder.evaluate(screenTape.thumbLuma, performance.now());
+        if (ev.commit) commitScreenFrame(ev);
+      };
+      poll();
+      screenTape.timer = setInterval(poll, 250);
+    } catch (err) {
+      stopScreenTape();
+      $("export-note").textContent = `Screen capture cancelled (${err.message || err})`;
+    }
+  }
+
+  if ($("btn-screen-tape")) {
+    $("btn-screen-tape").onclick = toggleScreenTape;
+  }
 
   $("btn-grid").onclick = () => {
     bench.showGrid = !bench.showGrid;
@@ -4022,6 +4197,14 @@ async function boot() {
         if (wtBank[idx]) {
           wtBank[idx].wtPos = frac;
           if (wtSynth && wtSynth.isSounding) wtSynth.refreshOsc(idx);
+        }
+        // Treat WT POS as a live directory / tape-recorder scrubber across recorded slots
+        if (state.slots.length > 1) {
+          const nextSel = Math.max(0, Math.min(state.slots.length - 1, Math.round(frac * (state.slots.length - 1))));
+          if (nextSel !== state.selected) {
+            state.selected = nextSel;
+            if (state.stageView === "flipbook") renderFlipbookStage();
+          }
         }
         if (state.engine && state.timeline) {
           if (wtMode === "free") {

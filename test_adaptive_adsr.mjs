@@ -14,7 +14,10 @@ import {
   generateCalibrationColumn,
   generateCalibrationFrame,
   packChimeSliceFrame,
+  measureFrameDiff,
+  ScreenStateRecorder,
 } from "./src/engine/live-video.js";
+import { LiveSliceEngine } from "./src/engine/live-slice-engine.js";
 import { buildFreqGrid } from "./js/dsp.js";
 import { computeStftViewport } from "./src/engine/stft.js";
 import { encodeLayer2, FLAG_LINEAR_AXIS, FLAG_OUTLINE, FLAG_QUADRATURE } from "./studio/payload.js";
@@ -232,6 +235,35 @@ const freqs = buildFreqGrid({ partials: P, sr: SR, fMinHz: 300, fMaxHz: 9600, fr
   check("capture: L2 Slot-0 acoustic preamble blind auto-decodes with valid CRC16",
     dec.ok && dec.fields && dec.fields.rows === 128 && dec.fields.cols === 96,
     dec.ok ? `profile=${dec.profile} rows=${dec.fields.rows} cols=${dec.fields.cols} crc=OK` : dec.reason);
+
+  // Screen-State Tape Recorder (static screen = 1 frame; genuine settled state changes commit new frames)
+  const rec = new ScreenStateRecorder({ settleMs: 300, minIntervalMs: 400, maxFrames: 4 });
+  const scrA = new Float32Array(64).fill(0.1);
+  const scrB = new Float32Array(64).fill(0.1);
+  for (let i = 0; i < 10; i++) scrB[i] = 0.9; // ~15% of screen edited (e.g. spreadsheet / site nav)
+  const scrMid = new Float32Array(64).fill(0.1);
+  for (let i = 0; i < 5; i++) scrMid[i] = 0.5;
+
+  const r0 = rec.evaluate(scrA, 0);
+  const r1 = rec.evaluate(scrA, 500);
+  const r2 = rec.evaluate(scrMid, 700); // mid-transition moving
+  const r3 = rec.evaluate(scrB, 850);   // new state arrived, not yet settled
+  const r4 = rec.evaluate(scrB, 1200);  // settled >= 300 ms -> commits Frame 1
+  const r5 = rec.evaluate(scrB, 2000);  // static again -> no duplicate frame
+  check("screenTape: initial static screen commits exactly 1 frame", r0.commit && r0.frameIndex === 0 && !r1.commit && r1.status === "static");
+  check("screenTape: waits for screen change to settle, then commits new frame with zero duplicates",
+    !r2.commit && !r3.commit && r4.commit && r4.frameIndex === 1 && !r5.commit && rec.count === 2,
+    `count=${rec.count} r4=${r4.status}`);
+
+  const dSame = measureFrameDiff(scrA, scrA);
+  const dDiff = measureFrameDiff(scrA, scrB);
+  check("screenTape: measureFrameDiff separates identical vs edited frames", dSame.changedFrac === 0 && dDiff.changedFrac > 0.1);
+
+  // LiveSliceEngine full-band fidelity (no 9600 Hz or 512-partial hard ceiling)
+  const engFull = new LiveSliceEngine({ rows: 1024 });
+  check("liveEngine: defaults to full-band 40..20000 Hz musical log scale without 9.6k/512 cap",
+    engFull.P === 1024 && engFull.fMinHz === 40 && engFull.fMaxHz === 20000 && engFull.freqScale === "log" && engFull.freqs[1023] > 18000,
+    `P=${engFull.P} band=${engFull.fMinHz}..${engFull.fMaxHz}Hz scale=${engFull.freqScale}`);
 }
 
 console.log(`\nAdaptive ADSR summary: ${failures === 0 ? "ALL PASSED" : failures + " FAILED"}`);

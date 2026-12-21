@@ -11,11 +11,12 @@ const PROCESSOR_URL = new URL("./live-slice-processor.js", import.meta.url);
 
 export class LiveSliceEngine {
   constructor(opts = {}) {
-    this.P = Math.max(16, Math.min(512, Number(opts.rows) || 128));
-    this.fMinHz = Number(opts.fMinHz) || 260;
-    this.fMaxHz = Number(opts.fMaxHz) || 9600;
-    this.freqScale = opts.freqScale === "log" ? "log" : "linear";
+    this.P = Math.max(16, Math.min(2048, Number(opts.rows) || 128));
     this.sr = Number(opts.sampleRate) || 48000;
+    const nyqSafe = Math.round(this.sr * 0.45);
+    this.fMinHz = Math.max(20, Number(opts.fMinHz) || 40);
+    this.fMaxHz = Math.min(nyqSafe, Number(opts.fMaxHz) || 20000);
+    this.freqScale = opts.freqScale === "linear" ? "linear" : "log";
     this.mode = opts.mode || "klein4";
     this.stereoIQ = !!opts.stereoIQ;
     this.phaseRad = Number(opts.phaseRad) || 0;
@@ -107,9 +108,10 @@ export class LiveSliceEngine {
   }
 
   reconfigure({ rows, fMinHz, fMaxHz, freqScale } = {}) {
-    if (rows != null) this.P = Math.max(16, Math.min(512, Number(rows) || 128));
-    if (fMinHz != null) this.fMinHz = Number(fMinHz);
-    if (fMaxHz != null) this.fMaxHz = Number(fMaxHz);
+    if (rows != null) this.P = Math.max(16, Math.min(2048, Number(rows) || 128));
+    const nyqSafe = Math.round(this.sr * 0.45);
+    if (fMinHz != null) this.fMinHz = Math.max(20, Number(fMinHz));
+    if (fMaxHz != null) this.fMaxHz = Math.min(nyqSafe, Number(fMaxHz));
     if (freqScale != null) this.freqScale = freqScale === "log" ? "log" : "linear";
 
     this.freqs = buildFreqGrid({

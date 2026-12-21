@@ -211,7 +211,7 @@
     <div class="transport-center">
       <span class="dot" id="dot"></span>
       <div class="rpm-readout" id="status" role="status" aria-live="polite">
-        ready <span class="dim">&middot;</span> 48 kHz <span class="dim">&middot;</span> 260..9.6k Hz
+        ready <span class="dim">&middot;</span> 48 kHz <span class="dim">&middot;</span> 40 Hz..20 kHz
       </div>
       <button id="btn-start" type="button" class="btn primary">&#9654; Start Audio</button>
       <button id="btn-mute" type="button" class="btn warn" title="Pure-volume speaker mute (keeps STFT live)">Mute</button>
@@ -240,6 +240,11 @@
         <option value="sweep" selected>Sweep Playhead</option>
         <option value="slit">Fixed / Drag Slit</option>
         <option value="mean">Full-Width Mean</option>
+      </select>
+      <select id="sel-band" aria-label="Frequency band and scale" title="Full-band musical log or linear frequency range (no 9.6 kHz cap)">
+        <option value="musical-full" selected>Musical · 40–20k</option>
+        <option value="linear-full">Linear · 60–20k</option>
+        <option value="air-mobile">Air/Mic · 260–9.6k</option>
       </select>
     </div>
 
@@ -320,7 +325,7 @@
         <span class="pill green" id="mode-pill">4-Voice Klein</span>
         <span class="pill" id="diff-pill">Diff: Off</span>
         <span class="pill cyan" id="stft-src-pill">Preview Model</span>
-        <span class="pill right" id="stft-pill">STFT &mdash; 260..9600 Hz</span>
+        <span class="pill right" id="stft-pill">STFT &mdash; 40 Hz..20.0 kHz (Log)</span>
       </div>
       <canvas id="plot"></canvas>
       <div id="frozen">FROZEN &mdash; tap spectrogram to resume</div>

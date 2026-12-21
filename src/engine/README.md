@@ -10,7 +10,8 @@ The synthesis backend, behind one interface. Two rules:
 
 ```
 engine.js              AudioEngine contract, registry, assertEngine()
-additive-core.js       the deterministic kernel (v2: slot gain + soft knee)
+additive-core.js       the deterministic kernel (v2: slot gain + soft knee + time-agnostic renderField & WtPositionDriver)
+partial-rack.js        pure pre-summation spectral FX rack (tilt, formant, prism, blur, pluck, freq-dev pitchScale)
 level.js               analytic level model + trim + calibration
 timeline.js            the data shape every engine consumes
 worklet-processor.js   audio-thread host (timeline playback)

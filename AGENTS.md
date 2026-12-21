@@ -104,6 +104,7 @@ node test_adaptive_adsr.mjs && node review/check_synth.mjs  # 4-voice live adapt
 | `docs/AGENT-INTERFACE.md` | normative contract |
 | `docs/FOURIER-SPEC.md` | unified Fourier theory, channel profiles, sparse outline SNR, and Chime/BitWave/AllWave triad spec |
 | `docs/SUITE-CAUSALITY.md` | plain-English DAW/sound-design Rosetta Stone, wet/dry collapse, cylinder-to-sphere, floor-speed & cross-repo sync checklist |
+| `docs/SPECTRAL-BRAILLE-MONAD.md` | open conjecture & Deep Research brief: multi-cell Harmor display planes, negative-space amplitude sculpting, Braille/harmonic calligraphy & musical cell monad |
 | `docs/ACOUSTIC-CONSENSUS.md` | real-world mobile & group-chat use case: anonymous classroom voting, pulse checks & trivia via spectral summing, `Ø` null tests & `I/Q` sensor expression |
 | `docs/aql_v2_concept_engineering_framework.md` | AQL v2 (Audio Query Language) use-case spec: WAV/PCM cartridges (`AQLX` RIFF chunk), zero-OCR FFT normalized cross-correlation search, and HTTP `Range` retrieval |
 | `agent/manifest.json` | generated tool catalogue |

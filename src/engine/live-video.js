@@ -247,3 +247,124 @@ export function packChimeSliceFrame(columns, rows, mode = "klein4") {
     mode,
   };
 }
+
+/**
+ * Measure frame-to-frame luminance delta between two equal-length luma thumbnails (`Float32Array`).
+ * Pure $O(N)$, zero DOM. Used by `ScreenStateRecorder` to separate static screens from genuine
+ * visual state transitions (tab switches, spreadsheet edits, document navigation).
+ */
+export function measureFrameDiff(curLuma, refLuma, { pixelThreshold = 0.04 } = {}) {
+  if (!curLuma || !refLuma || curLuma.length !== refLuma.length || !curLuma.length) {
+    return { meanDiff: 1, changedFrac: 1 };
+  }
+  const n = curLuma.length;
+  let sum = 0;
+  let changed = 0;
+  for (let i = 0; i < n; i++) {
+    const d = Math.abs(curLuma[i] - refLuma[i]);
+    sum += d;
+    if (d > pixelThreshold) changed++;
+  }
+  return {
+    meanDiff: sum / n,
+    changedFrac: changed / n,
+  };
+}
+
+/**
+ * Stateful, zero-DOM Screen-State Tape Recorder.
+ *
+ * Treats a static monitor as ONE single frame; whenever visual content genuinely changes and
+ * settles (e.g. navigating to another site, editing a spreadsheet, switching slides), emits a
+ * commit trigger so Studio records a new wavetable/timeline frame with zero duplicate bloat.
+ */
+export class ScreenStateRecorder {
+  constructor(opts = {}) {
+    this.changeThreshold = Number.isFinite(opts.changeThreshold) ? opts.changeThreshold : 0.025;
+    this.meanThreshold = Number.isFinite(opts.meanThreshold) ? opts.meanThreshold : 0.015;
+    this.settleThreshold = Number.isFinite(opts.settleThreshold) ? opts.settleThreshold : 0.008;
+    this.pixelThreshold = Number.isFinite(opts.pixelThreshold) ? opts.pixelThreshold : 0.04;
+    this.settleMs = Number.isFinite(opts.settleMs) ? opts.settleMs : 350;
+    this.minIntervalMs = Number.isFinite(opts.minIntervalMs) ? opts.minIntervalMs : 450;
+    this.maxWaitMs = Number.isFinite(opts.maxWaitMs) ? opts.maxWaitMs : 1800;
+    this.maxFrames = Math.max(1, Math.floor(Number(opts.maxFrames) || 64));
+    this.reset();
+  }
+
+  reset() {
+    this.lastCommitted = null;
+    this.lastSeen = null;
+    this.count = 0;
+    this._lastCommitMs = -Infinity;
+    this._changeStartMs = null;
+    this._settleStartMs = null;
+  }
+
+  /**
+   * Evaluate one incoming luma thumbnail at timestamp `nowMs`.
+   * Returns `{ commit: boolean, status, frameIndex, meanDiff, changedFrac }`.
+   */
+  evaluate(curLuma, nowMs = 0) {
+    if (!curLuma || !curLuma.length) {
+      return { commit: false, status: "empty", frameIndex: this.count - 1, meanDiff: 0, changedFrac: 0 };
+    }
+    if (this.count >= this.maxFrames) {
+      return { commit: false, status: "full", frameIndex: this.count - 1, meanDiff: 0, changedFrac: 0 };
+    }
+
+    // 1. Initial frame: static screen immediately becomes Frame 0
+    if (!this.lastCommitted) {
+      this.lastCommitted = Float32Array.from(curLuma);
+      this.lastSeen = Float32Array.from(curLuma);
+      this.count = 1;
+      this._lastCommitMs = nowMs;
+      return { commit: true, status: "initial", frameIndex: 0, meanDiff: 1, changedFrac: 1 };
+    }
+
+    const vsCommitted = measureFrameDiff(curLuma, this.lastCommitted, { pixelThreshold: this.pixelThreshold });
+    const vsPrev = measureFrameDiff(curLuma, this.lastSeen, { pixelThreshold: this.pixelThreshold });
+    this.lastSeen.set(curLuma);
+
+    const isDifferent = vsCommitted.changedFrac >= this.changeThreshold || vsCommitted.meanDiff >= this.meanThreshold;
+    if (!isDifferent) {
+      this._changeStartMs = null;
+      this._settleStartMs = null;
+      return { commit: false, status: "static", frameIndex: this.count - 1, ...vsCommitted };
+    }
+
+    if (this._changeStartMs === null) {
+      this._changeStartMs = nowMs;
+      this._settleStartMs = nowMs;
+    }
+
+    const stillMoving = vsPrev.changedFrac > this.settleThreshold;
+    if (stillMoving) {
+      this._settleStartMs = nowMs;
+    }
+
+    const settledFor = nowMs - this._settleStartMs;
+    const waitedTotal = nowMs - this._changeStartMs;
+    const sinceCommit = nowMs - this._lastCommitMs;
+
+    if (sinceCommit >= this.minIntervalMs && (settledFor >= this.settleMs || waitedTotal >= this.maxWaitMs)) {
+      this.lastCommitted.set(curLuma);
+      this.count++;
+      this._lastCommitMs = nowMs;
+      this._changeStartMs = null;
+      this._settleStartMs = null;
+      return {
+        commit: true,
+        status: stillMoving ? "motion-keyframe" : "state-change",
+        frameIndex: this.count - 1,
+        ...vsCommitted,
+      };
+    }
+
+    return {
+      commit: false,
+      status: stillMoving ? "moving" : "settling",
+      frameIndex: this.count - 1,
+      ...vsCommitted,
+    };
+  }
+}

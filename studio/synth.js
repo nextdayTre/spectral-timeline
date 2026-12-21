@@ -13,6 +13,7 @@ import {
   packChimeSliceFrame,
 } from "../src/engine/live-video.js";
 import { SpectrogramField, binsToColumn } from "../src/engine/spectrofield.js";
+import { freqAtNormY, normYForFreq } from "../src/engine/stft.js";
 import { buildRgba } from "../src/engine/colormaps.js";
 import { encodeWavMono } from "../js/dsp.js";
 import { encodeLayer2, FLAG_LINEAR_AXIS, FLAG_OUTLINE, FLAG_QUADRATURE } from "./payload.js";
@@ -22,10 +23,14 @@ import { createOscRack } from "./osc-rack.js";
 
 const ROWS = 128;
 const FRAME_W = 72;
-const F_MIN = 260;
-const F_MAX = 9600;
 const CAPTURE_COLS = 96; // ~3.2s rolling capture ring at 30 fps
 const WINDOW_SEC = 5.0;
+
+const BAND_PRESETS = {
+  "musical-full": { fMinHz: 40, fMaxHz: 20000, freqScale: "log", label: "40 Hz..20.0 kHz (Log)" },
+  "linear-full":  { fMinHz: 60, fMaxHz: 20000, freqScale: "linear", label: "60 Hz..20.0 kHz (Lin)" },
+  "air-mobile":   { fMinHz: 260, fMaxHz: 9600, freqScale: "linear", label: "260..9.6k Hz (Air)" },
+};
 
 const S = {
   running: false,
@@ -33,6 +38,10 @@ const S = {
   mode: "klein4",         // single | quad | klein4
   condMode: "outline",    // outline | event | raw
   scanMode: "sweep",      // sweep | slit | mean
+  bandId: "musical-full",
+  fMinHz: 40,
+  fMaxHz: 20000,
+  freqScale: "log",
   diffMode: "off",        // off | null | sum | mod
   colormap: "allwave_emerald",
   mirror: false,
@@ -49,18 +58,18 @@ const S = {
 
 const engine = new LiveSliceEngine({
   rows: ROWS,
-  fMinHz: F_MIN,
-  fMaxHz: F_MAX,
-  freqScale: "linear",
+  fMinHz: S.fMinHz,
+  fMaxHz: S.fMaxHz,
+  freqScale: S.freqScale,
   mode: S.mode,
 });
 
 const field = new SpectrogramField({
   rows: 256,
   capacity: 2048,
-  fMinHz: F_MIN,
-  fMaxHz: F_MAX,
-  freqScale: "linear",
+  fMinHz: S.fMinHz,
+  fMaxHz: S.fMaxHz,
+  freqScale: S.freqScale,
   lowDb: -86,
   highDb: -4,
   gateDb: -92,
@@ -233,7 +242,7 @@ function captureWavL2() {
     refCol: engine.router.ref,
   });
 
-  let flags = FLAG_LINEAR_AXIS;
+  let flags = S.freqScale === "linear" ? FLAG_LINEAR_AXIS : 0;
   if (S.condMode === "outline") flags |= FLAG_OUTLINE;
   if (S.mode !== "single") flags |= FLAG_QUADRATURE;
   const l2 = encodeLayer2({
@@ -243,8 +252,8 @@ function captureWavL2() {
     numSlots: 1,
     gain: engine.gain,
     knee: 0.72,
-    fMinHz: F_MIN,
-    fMaxHz: F_MAX,
+    fMinHz: S.fMinHz,
+    fMaxHz: S.fMaxHz,
     flags,
     profileIdx: 3, // physical-archive
   });
@@ -420,8 +429,10 @@ function drawSpectrogram(nowSec) {
   plotCtx.imageSmoothingEnabled = true;
   plotCtx.drawImage(stftOff, 0, 0, proj.width, proj.height, 0, 0, plotW, plotH);
 
-  // Subtle horizontal Hz gridlines + crisp right-hand Hz ruler
-  const hzTicks = [500, 1000, 2000, 4000, 6000, 8000];
+  // Subtle horizontal Hz gridlines + crisp right-hand Hz ruler (accurate on both Log and Linear!)
+  const hzTicks = S.freqScale === "log"
+    ? [65, 131, 262, 523, 1047, 2093, 4186, 8372, 16000]
+    : [1000, 2000, 4000, 6000, 8000, 12000, 16000];
   plotCtx.fillStyle = "rgba(5, 8, 13, 0.92)";
   plotCtx.fillRect(plotW, 0, rulerR, H);
   plotCtx.fillRect(0, plotH, W, rulerB);
@@ -437,8 +448,8 @@ function drawSpectrogram(nowSec) {
   plotCtx.font = `${Math.round(9.5 * dpr)}px "JetBrains Mono", monospace`;
   plotCtx.textBaseline = "middle";
   for (const hz of hzTicks) {
-    if (hz < F_MIN || hz > F_MAX) continue;
-    const u = (hz - F_MIN) / (F_MAX - F_MIN);
+    if (hz <= S.fMinHz || hz >= S.fMaxHz) continue;
+    const u = normYForFreq(hz, S.fMinHz, S.fMaxHz, S.freqScale);
     const y = Math.round((1 - u) * plotH) + 0.5;
     plotCtx.strokeStyle = "rgba(164, 198, 214, 0.10)";
     plotCtx.beginPath();
@@ -449,16 +460,16 @@ function drawSpectrogram(nowSec) {
     // Prevent label collision with top/bottom band endpoints
     if (y < 16 * dpr || y > plotH - 16 * dpr) continue;
     plotCtx.fillStyle = "rgba(156, 176, 197, 0.85)";
-    const lbl = hz >= 1000 ? `${(hz / 1000).toFixed(0)} kHz` : `${hz} Hz`;
+    const lbl = hz >= 1000 ? `${(hz / 1000).toFixed(hz >= 10000 ? 0 : 1)}k` : `${hz}`;
     plotCtx.fillText(lbl, plotW + Math.round(6 * dpr), y);
   }
 
   // Top & bottom band labels
   plotCtx.fillStyle = "rgba(110, 242, 176, 0.72)";
   plotCtx.textBaseline = "top";
-  plotCtx.fillText(`${(F_MAX / 1000).toFixed(1)}k`, plotW + Math.round(6 * dpr), Math.round(4 * dpr));
+  plotCtx.fillText(`${(S.fMaxHz / 1000).toFixed(1)}k`, plotW + Math.round(6 * dpr), Math.round(4 * dpr));
   plotCtx.textBaseline = "bottom";
-  plotCtx.fillText(`${F_MIN} Hz`, plotW + Math.round(6 * dpr), plotH - Math.round(3 * dpr));
+  plotCtx.fillText(`${S.fMinHz} Hz`, plotW + Math.round(6 * dpr), plotH - Math.round(3 * dpr));
 
   // Bottom time scale (-5s .. Now)
   plotCtx.fillStyle = "rgba(132, 149, 170, 0.80)";
@@ -484,7 +495,7 @@ function drawSpectrogram(nowSec) {
     plotCtx.restore();
 
     const uY = 1 - hoverPt.y / plotH;
-    const hz = F_MIN + uY * (F_MAX - F_MIN);
+    const hz = freqAtNormY(uY, S.fMinHz, S.fMaxHz, S.freqScale);
     const relSec = -WINDOW_SEC * (1 - hoverPt.x / plotW);
     const pill = $("hover-pill");
     pill.textContent = `${hz >= 1000 ? (hz / 1000).toFixed(2) + " kHz" : Math.round(hz) + " Hz"} · ${relSec.toFixed(2)}s`;
@@ -579,9 +590,9 @@ function tickLoop(nowMs) {
       const col = binsToColumn(binDb, {
         sr: engine.ctx.sampleRate,
         rows: field.rows,
-        fMinHz: F_MIN,
-        fMaxHz: F_MAX,
-        freqScale: "linear",
+        fMinHz: S.fMinHz,
+        fMaxHz: S.fMaxHz,
+        freqScale: S.freqScale,
       });
       field.push(col, nowSec);
       $("stft-src-pill").textContent = "Live Audio STFT";
@@ -632,6 +643,22 @@ $("sel-cond").addEventListener("change", (e) => {
   prevLuma = null;
 });
 $("sel-scan").addEventListener("change", (e) => { S.scanMode = e.target.value; });
+const selBand = $("sel-band");
+if (selBand) {
+  selBand.addEventListener("change", (e) => {
+    const p = BAND_PRESETS[e.target.value] || BAND_PRESETS["musical-full"];
+    S.bandId = e.target.value;
+    S.fMinHz = p.fMinHz;
+    S.fMaxHz = p.fMaxHz;
+    S.freqScale = p.freqScale;
+    engine.reconfigure({ fMinHz: S.fMinHz, fMaxHz: S.fMaxHz, freqScale: S.freqScale });
+    field.setBand({ fMinHz: S.fMinHz, fMaxHz: S.fMaxHz, freqScale: S.freqScale });
+    $("stft-pill").textContent = S.stereoIQ
+      ? "STFT · Stereo I/Q (L=cos R=sin)"
+      : `STFT — ${p.label}`;
+    setStatus(`band: ${p.label}`);
+  });
+}
 $("sel-cmap").addEventListener("change", (e) => { S.colormap = e.target.value; });
 
 $("btn-mirror").addEventListener("click", () => {
@@ -672,9 +699,10 @@ $("btn-stereo").addEventListener("click", () => {
   S.stereoIQ = !S.stereoIQ;
   engine.setStereoIQ(S.stereoIQ);
   $("btn-stereo").classList.toggle("on", S.stereoIQ);
+  const bandLabel = (BAND_PRESETS[S.bandId] || BAND_PRESETS["musical-full"]).label;
   $("stft-pill").textContent = S.stereoIQ
     ? "STFT · Stereo I/Q (L=cos R=sin)"
-    : `STFT — ${F_MIN}..${F_MAX} Hz`;
+    : `STFT — ${bandLabel}`;
 });
 
 $("inp-phase").addEventListener("input", (e) => {
